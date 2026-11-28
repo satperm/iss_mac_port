@@ -166,13 +166,19 @@ BufferCache::BufferCache(const Vulkan::Instance& instance_, Vulkan::Scheduler& s
     // With zero-copy over the game's direct memory (TLG_UNIFIED_MEMORY, unified_memory.h) the GPU
     // reads the guest's own pages there: no arena (5 GiB) for it. Requests outside get theirs
     // on demand (GetArena).
-    if (Unified::Enabled() && Unified::GetRange().base <= 0x7000000000 &&
-        Unified::GetRange().base + Unified::GetRange().size >= 0x7000000000 + guest_arena_size - (u64{1} << 20)) {
+    // TLG_GUEST_GPU_BASE: the guest range start (runtime_memory.c USER_MIN); 0x8800000000 in the
+    // native arm64 build (static recompilation), 0x7000000000 otherwise.
+    const u64 guest_base = [] {
+        const char* env = std::getenv("TLG_GUEST_GPU_BASE");
+        return env ? std::strtoull(env, nullptr, 0) : u64{0x7000000000};
+    }();
+    if (Unified::Enabled() && Unified::GetRange().base <= guest_base &&
+        Unified::GetRange().base + Unified::GetRange().size >= guest_base + guest_arena_size - (u64{1} << 20)) {
         std::printf("GPU: no guest arena (zero-copy over %#llx+%llu MiB)\n",
                     (unsigned long long)Unified::GetRange().base,
                     (unsigned long long)(Unified::GetRange().size >> 20));
     } else {
-        MakeMacArena(0x7000000000, Common::AlignUp(guest_arena_size, arena_page_size), "Guest Arena");
+        MakeMacArena(guest_base, Common::AlignUp(guest_arena_size, arena_page_size), "Guest Arena");
     }
 #endif
 }
