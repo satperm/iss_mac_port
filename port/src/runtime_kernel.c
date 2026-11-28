@@ -12,7 +12,11 @@
 #include <time.h>
 #include <unistd.h>
 #include <sys/time.h>
+#if defined(__x86_64__)
 #include <x86intrin.h>
+#else /* native arm64 (static recompilation): the generic timer stands in for the TSC */
+static inline uint64_t __rdtsc(void) { uint64_t v; __asm__ volatile("mrs %0, cntvct_el0" : "=r"(v)); return v; }
+#endif
 #include <sys/random.h>
 #include <sys/resource.h>
 #ifdef __APPLE__

@@ -39,7 +39,13 @@ static uint64_t pool_size_bytes(void) {
 #define POOL_SIZE pool_size_bytes()
 #define FLEXIBLE_SIZE (UINT64_C(448) * 1024 * 1024)
 #define PAGE UINT64_C(16384)
-#ifdef __APPLE__
+#if defined(__APPLE__) && defined(__aarch64__)
+/* Native arm64 (static recompilation): [0x302000000, 0xfc0000000) is a system region and malloc's
+ * zones sit at 0x71..0x7c GB+; host objects the guest sees go to [0x8000000000, 0x8800000000), the
+ * guest range follows. All below 2^40. */
+#define USER_MIN UINT64_C(0x8800000000)
+#define LOW_LIMIT USER_MIN
+#elif defined(__APPLE__)
 /* Apple Silicon keeps [0xfc0000000, 0x7000000000) as a permanent no-access hole in every process
  * (Rosetta too): mmap there fails, so the guest range starts above it (as bloodborne_mac_port).
  * Still below 2^40, as PS4 code packing pointers into 40-bit fields needs. */
@@ -680,7 +686,11 @@ uintptr_t runtime_memory_resolve(const char *name) {
 }
 /* Host-owned memory the guest can see (image, stacks, trampolines) lives in
  * [LOW_MIN, USER_MIN): PS4 code packs pointers into 40-bit fields. */
+#if defined(__APPLE__) && defined(__aarch64__)
+#define LOW_MIN UINT64_C(0x8000000000)
+#else
 #define LOW_MIN UINT64_C(0x0800000000)
+#endif
 static uintptr_t low_next=LOW_MIN;
 void *runtime_low_map(size_t size, int prot) {
     size=align_up(size,PAGE);
