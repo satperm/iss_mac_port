@@ -2015,6 +2015,16 @@ int main(int argc, char **argv) {
     if (gpu_enabled) install_iss_mouse_aim(app0, segments, ns, size);
     if (gpu_enabled) install_iss_karma(app0, segments, ns, size, karma_before_runtime_rewrites);
     if (gpu_enabled) iss_perf_patches(image, size); /* TLG_PERF_MODE, TLG_PARTICLE_LATE_READ, ... */
+    {   /* Static recompilation validation (local only): TLG_LIFTED=liblifted.dylib replaces game functions
+         * with their lifted C (compiled x86-64); TLG_LIFTED_IMAGE = the unpatched image the lift used. */
+        const char *lifted = getenv("TLG_LIFTED");
+        if (lifted) {
+            void *h = dlopen(lifted, RTLD_NOW | RTLD_LOCAL);
+            int (*install)(unsigned char *, size_t, const char *) = h ? (int (*)(unsigned char *, size_t, const char *))dlsym(h, "lifted_install") : NULL;
+            if (!install) printf("Lifted: %s\n", dlerror());
+            else install(image, size, getenv("TLG_LIFTED_IMAGE"));
+        }
+    }
     protect(traps, round_page((import_count + 1) * 32), 5);
     if (trace_stubs) protect(trace_stubs, round_page((import_count + 1) * TRACE_STUB_SIZE), 5);
     protect(image, round_page(size), 0);
