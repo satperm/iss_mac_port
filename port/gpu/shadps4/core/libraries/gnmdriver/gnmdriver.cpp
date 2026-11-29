@@ -2,6 +2,13 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <chrono>
+#include <condition_variable>
+#include <cstdlib>
+#include <deque>
+#include <functional>
+#include <pthread.h>
+#include <thread>
+#include <vector>
 #include "gnm_error.h"
 #include "gnmdriver.h"
 
@@ -99,7 +106,82 @@ static void ResetSubmissionLock(Platform::InterruptId irq) {
     cv_lock.notify_all();
 }
 
+// tlg: native process only, opt-in (TLG_NATIVE_ASYNC_SUBMIT=1). In one process the game thread ran
+// Liverpool::SubmitGfx itself (draw preparation copy and scan, queue locks, wakeups: 12.6% of the
+// game thread when CPU-bound); under Rosetta the GPU host's ring thread does that. A FIFO worker does
+// it here, in the submission order. Waits for the GPU (WaitGpuIdle) first run the worker up to the
+// latest SubmitDone; anything that maps/unmaps queues or flips from the game drains it fully.
+namespace {
+class AsyncSubmitter {
+public:
+    static bool On() {
+#ifdef TLG_NATIVE_PROCESS
+        static const bool on = [] {
+            const char* e = std::getenv("TLG_NATIVE_ASYNC_SUBMIT");
+            return e && e[0] == '1' && !e[1];
+        }();
+        return on;
+#else
+        return false;
+#endif
+    }
+    u64 Push(std::function<void()> job) {
+        u64 id;
+        {
+            std::scoped_lock lk{m};
+            if (!thread.joinable()) {
+                thread = std::thread([this] { Loop(); });
+            }
+            jobs.push_back(std::move(job));
+            id = ++pushed;
+        }
+        cv.notify_one();
+        return id;
+    }
+    void DrainTo(u64 id) {
+        std::unique_lock lk{m};
+        idle_cv.wait(lk, [&] { return finished >= id; });
+    }
+    void Drain() {
+        std::unique_lock lk{m};
+        idle_cv.wait(lk, [&] { return finished >= pushed; });
+    }
+    u64 last_done_job{}; // the latest SubmitDone job (game thread, under m_submit_lock)
+
+private:
+    void Loop() {
+        pthread_setname_np("tlg:GnmSubmit");
+        std::unique_lock lk{m};
+        for (;;) {
+            cv.wait(lk, [&] { return !jobs.empty(); });
+            auto job = std::move(jobs.front());
+            jobs.pop_front();
+            lk.unlock();
+            job();
+            lk.lock();
+            ++finished;
+            idle_cv.notify_all();
+        }
+    }
+    std::mutex m;
+    std::condition_variable cv, idle_cv;
+    std::deque<std::function<void()>> jobs;
+    u64 pushed{}, finished{};
+    std::thread thread;
+};
+AsyncSubmitter async_submit;
+} // namespace
+
+void GnmDriverDrainAsyncSubmits() {
+    if (AsyncSubmitter::On()) {
+        async_submit.Drain();
+    }
+}
+
 static void WaitGpuIdle() {
+    if (AsyncSubmitter::On()) {
+        async_submit.DrainTo(async_submit.last_done_job);
+    }
     HLE_TRACE;
     TlgFreeze::WaitScope wait{"GPU idle (submit done)"}; // tlg: freeze report
     // tlg: the guest stands still here before every submission and in sceGnmSubmitDone, until
@@ -457,8 +539,13 @@ void PS4_SYSV_ABI sceGnmDingDong(u32 gnm_vqid, u32 next_offs_dw) {
     if (next_offs_dw < offs_dw && next_offs_dw != 0) {
         // For cases if a submission is split at the end of the ring buffer, we need to submit it in
         // two parts to handle the wrap
-        liverpool->SubmitAsc(gnm_vqid, {reinterpret_cast<const u32*>(asc_queue.map_addr) + offs_dw,
-                                        asc_queue.ring_size_dw - offs_dw});
+        const std::span<const u32> wrap{reinterpret_cast<const u32*>(asc_queue.map_addr) + offs_dw,
+                                        asc_queue.ring_size_dw - offs_dw};
+        if (AsyncSubmitter::On()) {
+            async_submit.Push([gnm_vqid, wrap] { liverpool->SubmitAsc(gnm_vqid, wrap); });
+        } else {
+            liverpool->SubmitAsc(gnm_vqid, wrap);
+        }
         offs_dw = 0;
     }
 
@@ -499,6 +586,10 @@ void PS4_SYSV_ABI sceGnmDingDong(u32 gnm_vqid, u32 next_offs_dw) {
             .data = {acb.begin(), acb.end()},
             .base_addr = base_addr,
         });
+    }
+    if (AsyncSubmitter::On()) {
+        async_submit.Push([gnm_vqid, acb_span] { liverpool->SubmitAsc(gnm_vqid, acb_span); });
+        return;
     }
     liverpool->SubmitAsc(gnm_vqid, acb_span);
 }
@@ -1373,6 +1464,7 @@ int PS4_SYSV_ABI sceGnmMapComputeQueue(u32 pipe_id, u32 queue_id, VAddr ring_bas
         return static_cast<int>(TlgSplit::Request(&record, &record.slot));
     }
 
+    GnmDriverDrainAsyncSubmits();
     const auto vqid =
         liverpool->asc_queues.insert(VAddr(ring_base_addr), read_ptr_addr, ring_size_dw, pipe_id);
     // We need to offset index as `dingDong` assumes it to be from the range [1..64]
@@ -2322,8 +2414,30 @@ static inline s32 PatchFlipRequest(u32* cmdbuf, u32 size, u32 vo_handle, u32 buf
     return ORBIS_OK;
 }
 
-static inline s32 PerformSubmit(u32 count, const u32* dcb_gpu_addrs[], u32* dcb_sizes_in_bytes,
-                                const u32* ccb_gpu_addrs[], u32* ccb_sizes_in_bytes) {
+static inline s32 PerformSubmitNow(u32 count, const u32* dcb_gpu_addrs[], u32* dcb_sizes_in_bytes,
+                                   const u32* ccb_gpu_addrs[], u32* ccb_sizes_in_bytes);
+static s32 PerformSubmit(u32 count, const u32* dcb_gpu_addrs[], u32* dcb_sizes_in_bytes,
+                         const u32* ccb_gpu_addrs[], u32* ccb_sizes_in_bytes) {
+    if (!AsyncSubmitter::On()) {
+        return PerformSubmitNow(count, dcb_gpu_addrs, dcb_sizes_in_bytes, ccb_gpu_addrs,
+                                ccb_sizes_in_bytes);
+    }
+    // The address and size arrays live in the caller's frame: copy them (the buffers stay put).
+    std::vector<const u32*> dcb(dcb_gpu_addrs, dcb_gpu_addrs + count);
+    std::vector<u32> dcb_bytes(dcb_sizes_in_bytes, dcb_sizes_in_bytes + count);
+    std::vector<const u32*> ccb;
+    std::vector<u32> ccb_bytes;
+    if (ccb_gpu_addrs) ccb.assign(ccb_gpu_addrs, ccb_gpu_addrs + count);
+    if (ccb_sizes_in_bytes) ccb_bytes.assign(ccb_sizes_in_bytes, ccb_sizes_in_bytes + count);
+    async_submit.Push([count, dcb = std::move(dcb), dcb_bytes = std::move(dcb_bytes),
+                       ccb = std::move(ccb), ccb_bytes = std::move(ccb_bytes)]() mutable {
+        PerformSubmitNow(count, dcb.data(), dcb_bytes.data(), ccb.empty() ? nullptr : ccb.data(),
+                         ccb_bytes.empty() ? nullptr : ccb_bytes.data());
+    });
+    return ORBIS_OK;
+}
+static inline s32 PerformSubmitNow(u32 count, const u32* dcb_gpu_addrs[], u32* dcb_sizes_in_bytes,
+                                   const u32* ccb_gpu_addrs[], u32* ccb_sizes_in_bytes) {
     if (DebugState.ShouldPauseInSubmit()) {
         DebugState.PauseGuestThreads();
     }
@@ -2538,6 +2652,27 @@ s32 PS4_SYSV_ABI sceGnmSubmitDone() {
         return ORBIS_OK;
     }
     u64 seq;
+    if (AsyncSubmitter::On()) {
+        {
+            std::scoped_lock lock{m_wait_idle};
+            seq = submit_dones_issued.fetch_add(1, std::memory_order_acq_rel) + 1;
+        }
+        // After this frame's submits, as in the synchronous order; the next WaitGpuIdle runs
+        // the worker up to here before it looks at submission_lock.
+        async_submit.last_done_job = async_submit.Push([seq] {
+            {
+                std::scoped_lock lock{m_wait_idle};
+                if (!liverpool->IsGpuIdle()) {
+                    submission_lock = true;
+                }
+            }
+            liverpool->SubmitDone(seq);
+            send_init_packet = true;
+        });
+        ++frames_submitted;
+        DebugState.IncGnmFrameNum();
+        return ORBIS_OK;
+    }
     {
         std::scoped_lock lock{m_wait_idle};
         seq = submit_dones_issued.fetch_add(1, std::memory_order_acq_rel) + 1;
@@ -2558,6 +2693,7 @@ int PS4_SYSV_ABI sceGnmUnmapComputeQueue(u32 vqid) {
         TlgSplit::Push(&record);
         return ORBIS_OK;
     }
+    GnmDriverDrainAsyncSubmits();
     liverpool->asc_queues.erase(Common::SlotId{vqid - 1});
     return ORBIS_OK;
 }

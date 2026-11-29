@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <algorithm>
+#include "core/libraries/gnmdriver/gnmdriver.h"
 #include <cmath>
 #include <vector>
 #include <array>
@@ -869,6 +870,8 @@ bool VideoOutDriver::SubmitFlip(VideoOutPort* port, s32 index, s64 flip_arg,
     }
 
     if (!is_eop) {
+        // tlg: after the game's queued submissions (native process, TLG_NATIVE_ASYNC_SUBMIT=1)
+        Libraries::GnmDriver::GnmDriverDrainAsyncSubmits();
         // Non EOP flips can arrive from any thread so ask GPU thread to perform them
         liverpool->SendCommand([=, this]() { SubmitFlipInternal(port, index, flip_arg, is_eop); });
     } else {
