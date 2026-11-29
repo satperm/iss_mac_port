@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright 2024-2026 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <map>
 #include <chrono>
 #include <condition_variable>
 #include <cstdlib>
@@ -521,7 +522,36 @@ void PS4_SYSV_ABI sceGnmDingDong(u32 gnm_vqid, u32 next_offs_dw) {
         WaitGpuIdle();
         return;
     }
-    WaitGpuIdle();
+    // tlg: TLG_DINGDONG_STATS=1: compute submits per second by queue and the time spent in the
+    // GPU-idle wait in front of them (every 5 s).
+    static const bool dd_stats = [] {
+        const char* env = std::getenv("TLG_DINGDONG_STATS");
+        return env && *env == '1';
+    }();
+    if (dd_stats) [[unlikely]] {
+        static std::map<u32, u32> per_vqid;
+        static u64 wait_ns = 0, waits = 0;
+        static auto window = std::chrono::steady_clock::now();
+        const auto t0 = std::chrono::steady_clock::now();
+        const bool idle = liverpool->IsGpuIdle();
+        WaitGpuIdle();
+        const auto t1 = std::chrono::steady_clock::now();
+        ++per_vqid[gnm_vqid];
+        if (!idle) {
+            ++waits;
+            wait_ns += std::chrono::duration_cast<std::chrono::nanoseconds>(t1 - t0).count();
+        }
+        if (t1 - window >= std::chrono::seconds(5)) {
+            const double secs = std::chrono::duration<double>(t1 - window).count();
+            std::string line;
+            for (const auto& [q, n] : per_vqid) line += fmt::format(" vqid{}={:.1f}/s", q, n / secs);
+            std::printf("DingDong stats:%s; GPU busy at %.1f/s, wait %.2f ms avg, %.1f ms/s\n", line.c_str(),
+                        waits / secs, waits ? wait_ns / 1e6 / waits : 0.0, wait_ns / 1e6 / secs);
+            per_vqid.clear(); waits = 0; wait_ns = 0; window = t1;
+        }
+    } else {
+        WaitGpuIdle();
+    }
 
     if (DebugState.ShouldPauseInSubmit()) {
         DebugState.PauseGuestThreads();
@@ -3685,3 +3715,8 @@ bool TlgSplitHost(const TlgGpuRecord* r) {
 }
 
 } // namespace Libraries::GnmDriver
+
+/// tlg (native frames ahead): wait until the GPU thread has processed every submission so far.
+extern "C" void tlg_gpu_wait_processed() {
+    if (liverpool) liverpool->WaitGpuIdle();
+}

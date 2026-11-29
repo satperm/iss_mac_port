@@ -70,6 +70,23 @@ static Shader::PushData MakeUserData(const AmdGpu::Regs& regs) {
 
 void StartMark(const char* what);
 
+// tlg: the game's compute queue scheduler (TLG_ACB_QUEUE), for tlg_acb_wait_submitted.
+static Scheduler* g_tlg_acb_scheduler = nullptr;
+} // namespace Vulkan
+/// tlg (native frames ahead): wait until the compute-queue work submitted so far is done on the GPU
+/// (at most timeout_ms). Returns 1 when done, 0 on timeout or without a compute queue.
+extern "C" int tlg_acb_wait_submitted(int timeout_ms) {
+    auto* s = Vulkan::g_tlg_acb_scheduler;
+    if (!s) return 0;
+    const u64 tick = s->CurrentTick() - 1;
+    const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
+    while (!s->IsFree(tick)) {
+        if (std::chrono::steady_clock::now() >= end) return 0;
+        std::this_thread::sleep_for(std::chrono::microseconds(50));
+    }
+    return 1;
+}
+namespace Vulkan {
 Rasterizer::Rasterizer(const Instance& instance_, Scheduler& scheduler_, Runtime& runtime_,
                        AmdGpu::Liverpool* liverpool_)
     : instance{instance_}, scheduler{scheduler_}, runtime{runtime_}, page_manager{this},
@@ -132,6 +149,7 @@ Rasterizer::Rasterizer(const Instance& instance_, Scheduler& scheduler_, Runtime
     if (instance.GetComputeQueue()) {
         acb_scheduler = std::make_unique<Scheduler>(instance, instance.GetComputeQueue(),
                                                     instance.GetComputeQueueFamilyIndex());
+        g_tlg_acb_scheduler = acb_scheduler.get();
         scheduler.SetCompanion(acb_scheduler.get());
         acb_fence_thread = std::jthread(std::bind_front(&Rasterizer::AcbFenceThread, this));
 
