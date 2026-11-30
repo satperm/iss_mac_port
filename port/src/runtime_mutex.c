@@ -7,6 +7,8 @@
 #include <pthread.h>
 #include <errno.h>
 #include <time.h>
+#include <stdatomic.h>
+#include <stdint.h>
 typedef struct { int type; } GuestAttr;
 /* owner/depth: who holds it, for the freeze report (written only while holding the mutex). */
 typedef struct { pthread_mutex_t native; void *owner; unsigned depth; char name[32]; } GuestMutex;
@@ -154,7 +156,19 @@ static ABI int32_t mutex_timedlock(GuestMutex **mutex, uint32_t usec) {
 }
 /* Condition variables: opaque handles over host pthread_cond (CLOCK_REALTIME,
  * like FreeBSD's default), sharing the host mutex behind GuestMutex. */
-typedef struct { pthread_cond_t native; char name[32]; } GuestCond;
+typedef struct { pthread_cond_t native; _Atomic uint32_t seq; char name[32]; } GuestCond;
+/* TLG_COND_SPIN=<microseconds> (default 0: off): an untimed wait first releases the mutex and
+ * spins that long for a signal (seq), then sleeps as before. A thread woken by
+ * pthread_cond_signal/broadcast on macOS starts tens of microseconds later; the game's job
+ * workers sleep and are woken (broadcast) many times a frame while the main thread waits for
+ * them. A wake-up seen while spinning is a spurious-looking return, which POSIX allows. */
+static uint64_t cond_spin_ns(void) {
+    static int64_t ns = -1;
+    if (ns < 0) { const char *e = getenv("TLG_COND_SPIN"); ns = e && *e ? (int64_t)strtol(e, NULL, 10) * 1000 : 0;
+                  if (ns) printf("Runtime: condition variables spin %lld us before sleeping (TLG_COND_SPIN)\n", (long long)(ns / 1000)); }
+    return (uint64_t)ns;
+}
+static inline uint64_t cond_now_ns(void) { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW); }
 static size_t conds, waits, wakeups;
 static ABI int32_t cond_init(GuestCond **out, void **attr, const char *name) {
     (void)attr;
@@ -196,6 +210,28 @@ static int wait_cond(GuestCond *c, GuestMutex *m, const struct timespec *end, ui
     unsigned depth = m->depth;
     m->owner = NULL; m->depth = 0;
     runtime_wait_begin(end ? "condition variable (timed)" : "condition variable", c, c->name, NULL, frame);
+    const uint64_t spin = end || depth != 1 ? 0 : cond_spin_ns();
+    if (spin) {
+        const uint32_t seq = atomic_load_explicit(&c->seq, memory_order_acquire);
+        pthread_mutex_unlock(&m->native);
+        const uint64_t stop = cond_now_ns() + spin;
+        int woken = 0;
+        for (unsigned i = 0;; ++i) {
+            if (atomic_load_explicit(&c->seq, memory_order_acquire) != seq) { woken = 1; break; }
+#if defined(__aarch64__)
+            __asm__ volatile("yield");
+#else
+            __builtin_ia32_pause();
+#endif
+            if ((i & 63) == 63 && cond_now_ns() >= stop) break;
+        }
+        pthread_mutex_lock(&m->native);
+        if (woken || atomic_load_explicit(&c->seq, memory_order_acquire) != seq) {
+            runtime_wait_end();
+            m->owner = owner; m->depth = depth;
+            return 0;
+        }
+    }
     int r = end ? pthread_cond_timedwait(&c->native, &m->native, end) : pthread_cond_wait(&c->native, &m->native);
     runtime_wait_end();
     m->owner = owner; m->depth = depth;
@@ -225,11 +261,13 @@ static ABI int32_t cond_timedwait(GuestCond **cond, GuestMutex **mutex, uint32_t
 static ABI int32_t cond_signal(GuestCond **cond) {
     int32_t e = ensure_cond(cond);
     if (e) return e;
+    atomic_fetch_add_explicit(&(*cond)->seq, 1, memory_order_release);
     ++wakeups; return orbis_error(pthread_cond_signal(&(*cond)->native));
 }
 static ABI int32_t cond_broadcast(GuestCond **cond) {
     int32_t e = ensure_cond(cond);
     if (e) return e;
+    atomic_fetch_add_explicit(&(*cond)->seq, 1, memory_order_release);
     ++wakeups; return orbis_error(pthread_cond_broadcast(&(*cond)->native));
 }
 /* PS4 struct timespec is {int64 sec, int64 nsec}, identical to Linux x86-64. */

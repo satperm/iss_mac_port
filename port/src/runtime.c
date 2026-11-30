@@ -19,7 +19,21 @@ static size_t handler_count, handler_capacity, calls_init, calls_atexit, calls_c
 static uint64_t capabilities;
 static _Atomic size_t guards_acquired, guards_released;
 static uint64_t stack_canary;
-static _Atomic size_t memory_calls;
+/* Guest memcpy/memset/memmove/memcmp calls, for the exit report: one counter per thread slot on
+ * its own cache line (a single shared atomic bounced between the job threads on every copy). */
+typedef struct { _Atomic size_t n; char pad[56]; } MemoryCallSlot;
+static MemoryCallSlot memory_call_slots[64];
+static _Atomic unsigned memory_call_next;
+static inline void count_memory_call(void) {
+    static _Thread_local MemoryCallSlot *slot;
+    if (__builtin_expect(!slot, 0)) slot = &memory_call_slots[atomic_fetch_add(&memory_call_next, 1) & 63];
+    atomic_store_explicit(&slot->n, atomic_load_explicit(&slot->n, memory_order_relaxed) + 1, memory_order_relaxed);
+}
+static size_t memory_calls_total(void) {
+    size_t total = 0;
+    for (unsigned i = 0; i < 64; ++i) total += atomic_load_explicit(&memory_call_slots[i].n, memory_order_relaxed);
+    return total;
+}
 /* Dynamic TLS of linked modules: module IDs 2..7 (1 is the eboot's static TLS). */
 #define TLS_MODULES 8
 static struct { const void *data; uint64_t filesz, memsz; } tls_modules[TLS_MODULES];
@@ -78,7 +92,7 @@ void runtime_report(void) {
     runtime_pad_report();
     runtime_savedata_report();
     runtime_file_report();
-    printf("Runtime: memory operations=%zu\n", (size_t)memory_calls);
+    printf("Runtime: memory operations=%zu\n", memory_calls_total());
     if (report_hook) report_hook();
 }
 void runtime_set_report_hook(void (*hook)(void)) { report_hook = hook; }
@@ -178,17 +192,17 @@ static size_t write_merge_min(void) {
  * tlggpu_cpu_write (no fault and no GPU wait with TLG_WRITE_MERGE=1); smaller ones and other
  * memory write normally. */
 static ABI void *guest_memset(void *dst, int value, size_t size) {
-    atomic_fetch_add_explicit(&memory_calls,1,memory_order_relaxed);
+    count_memory_call();
     if (size >= write_merge_min() && tlggpu_cpu_write(dst, NULL, value, size)) return dst;
     return memset(dst, value, size);
 }
 static ABI void *guest_memcpy(void *dst, const void *src, size_t size) {
-    atomic_fetch_add_explicit(&memory_calls,1,memory_order_relaxed);
+    count_memory_call();
     if (size >= write_merge_min() && tlggpu_cpu_write(dst, src, -1, size)) return dst;
     return memcpy(dst, src, size);
 }
 static ABI void *guest_memmove(void *dst, const void *src, size_t size) {
-    atomic_fetch_add_explicit(&memory_calls,1,memory_order_relaxed);
+    count_memory_call();
     /* Same write merge as memcpy when the ranges cannot overlap; an overlapping move keeps
        memmove's semantics (the merge path copies forward). */
     if (size >= write_merge_min()) {
@@ -199,7 +213,7 @@ static ABI void *guest_memmove(void *dst, const void *src, size_t size) {
     return memmove(dst, src, size);
 }
 static ABI int guest_memcmp(const void *a, const void *b, size_t size) {
-    atomic_fetch_add_explicit(&memory_calls,1,memory_order_relaxed); return memcmp(a, b, size);
+    count_memory_call(); return memcmp(a, b, size);
 }
 static ABI size_t guest_strlen(const char *text) { return strlen(text); }
 static ABI __attribute__((noreturn)) void guest_libc_exit(int status) {

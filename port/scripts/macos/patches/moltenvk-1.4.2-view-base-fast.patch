@@ -1,0 +1,37 @@
+--- a/MoltenVK/MoltenVK/GPUObjects/MVKImage.h	2026-11-30 06:48:02
++++ b/MoltenVK/MoltenVK/GPUObjects/MVKImage.h	2026-11-30 06:48:02
+@@ -571,6 +571,7 @@
+     friend MVKImageView;
+     MVKImageView* _imageView;
+ 	id<MTLTexture> _mtlTexture;
++	id<MTLTexture> _viewBaseMTLTexture = nil; // iss_mac_port: the base texture the view was made from (the view retains it)
+ 	VkComponentMapping _componentSwizzle;
+     MTLPixelFormat _mtlPixFmt;
+ 	uint8_t _planeIndex;
+--- a/MoltenVK/MoltenVK/GPUObjects/MVKImage.mm	2026-11-30 06:48:02
++++ b/MoltenVK/MoltenVK/GPUObjects/MVKImage.mm	2026-11-30 06:48:02
+@@ -1896,6 +1896,8 @@
+     if (_useMTLTextureView) {
+         id<MTLTexture> baseMTLTexture = _imageView->_image->getMTLTexture(_planeIndex);
+ 
++        // iss_mac_port: the base the view was made from, by pointer: no Objective-C queries per bind.
++        if (_mtlTexture && baseMTLTexture == _viewBaseMTLTexture) { return _mtlTexture; }
+         if (_mtlTexture && !matchesMTLTextureViewBase(baseMTLTexture)) {
+             lock_guard<mutex> lock(_imageView->_lock);
+             if (_mtlTexture && !matchesMTLTextureViewBase(baseMTLTexture)) {
+@@ -1917,6 +1919,7 @@
+ 
+             MVKAssert(baseMTLTexture, "Attempting to create an MTLTexture view from a nil base texture.");
+             initializeMTLTexture(newMTLTextureFromBaseMTLTexture(baseMTLTexture)); // retained
++            if (_mtlTexture) { _viewBaseMTLTexture = baseMTLTexture; }
+         }
+         return _mtlTexture;
+     } else {
+@@ -2216,6 +2219,7 @@
+ 		[tex release];
+ 		_mtlTexture = nil;
+ 	}
++	_viewBaseMTLTexture = nil;
+ }
+ 
+ MVKImageViewPlane::~MVKImageViewPlane() {

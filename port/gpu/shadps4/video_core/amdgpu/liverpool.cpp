@@ -268,6 +268,32 @@ void Liverpool::Process(std::stop_token stoken) {
         // The same holds when sceGnmSubmitDone finds the GPU idle and does not block at all:
         // decoded (num_submits 0) is not done until then (work_retired).
         if (rasterizer) {
+            // tlg: TLG_LAZY_RETIRE=1: while the draw recording thread still works through this
+            // submission's draws, a new submission (or command) is taken up at once instead of
+            // after the drain; the GPU only counts as idle (retired) once the pipe ran dry with
+            // nothing new queued. The drain made the command thread wait for the recorder each
+            // time it caught up with the game (~12% of its time where the CPU is the limit).
+            static const bool lazy_retire = [] {
+                const char* env = std::getenv("TLG_LAZY_RETIRE");
+                return env && *env == '1';
+            }();
+            if (lazy_retire) {
+                bool more = false;
+                for (u32 spins = 0; !rasterizer->DrawPipeIdle(); ++spins) {
+                    if (num_submits.load(std::memory_order_relaxed) || num_commands) {
+                        more = true;
+                        break;
+                    }
+                    if (spins < 2048) {
+                        Common::CpuRelax();
+                    } else {
+                        std::this_thread::sleep_for(std::chrono::microseconds(20));
+                    }
+                }
+                if (more) {
+                    continue;
+                }
+            }
             rasterizer->DrainDrawPipe(Vulkan::DrawPipe::ReasonSubmissionEnd);
             rasterizer->WaitDeferredSignals();
         }

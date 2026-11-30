@@ -3720,3 +3720,8 @@ bool TlgSplitHost(const TlgGpuRecord* r) {
 extern "C" void tlg_gpu_wait_processed() {
     if (liverpool) liverpool->WaitGpuIdle();
 }
+
+/// tlg (native frames ahead): only the compute queues' submissions so far.
+extern "C" void tlg_gpu_wait_compute_processed() {
+    if (liverpool) liverpool->WaitComputeProcessed();
+}

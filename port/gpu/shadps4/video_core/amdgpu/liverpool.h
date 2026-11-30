@@ -130,6 +130,13 @@ public:
         return submit_dones_handled.load(std::memory_order_acquire);
     }
 
+    /// tlg (native frames ahead): wait until the command thread has processed every compute
+    /// (ASC) submission so far; graphics may still be queued.
+    void WaitComputeProcessed() noexcept {
+        std::unique_lock lk{submit_mutex};
+        submit_cv.wait(lk, [this] { return asc_submits.load(std::memory_order_relaxed) == 0; });
+    }
+
     void WaitGpuIdle() noexcept {
         std::unique_lock lk{submit_mutex};
         submit_cv.wait(lk, [this] { return num_submits == 0; });
