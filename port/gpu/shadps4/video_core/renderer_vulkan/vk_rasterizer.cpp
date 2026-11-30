@@ -2617,8 +2617,28 @@ void Rasterizer::SubmitIfWorkPiledUp(const RenderState& next_state) {
 #else
     constexpr bool tess_piled_up = false;
 #endif
-    if (!tess_piled_up && (limit == 0 || scheduler.WorkSinceSubmit() < limit ||
-                           !scheduler.WillBeginRendering(next_state))) {
+    // tlg: TLG_SUBMIT_INPASS=N (0: off): once N draws are recorded, submit inside a render
+    // pass too (it restarts with load ops LOAD). A large pass (the G-buffer after the 847x848
+    // pass) otherwise stays unsubmitted while all of it is recorded, and the GPU runs dry
+    // (trace 2026-12-01: ~6% of GPU time at 1080p and 1440p). Only when the restarted pass
+    // would clear nothing (a depth clear comes from a register and stays set).
+    static const u32 inpass_limit = [] {
+        const char* env = std::getenv("TLG_SUBMIT_INPASS");
+        return env && *env ? static_cast<u32>(std::strtoul(env, nullptr, 10)) : 0u;
+    }();
+    bool inpass = false;
+    if (inpass_limit != 0 && scheduler.WorkSinceSubmit() >= inpass_limit &&
+        !scheduler.WillBeginRendering(next_state)) {
+        bool clears = next_state.depth_stencil_attachment.depth_clear ||
+                      next_state.depth_stencil_attachment.stencil_clear;
+        for (u32 i = 0; i < next_state.num_color_attachments; ++i) {
+            clears |= next_state.color_attachments[i].is_clear != 0;
+        }
+        inpass = !clears;
+    }
+    if (!tess_piled_up && !inpass &&
+        (limit == 0 || scheduler.WorkSinceSubmit() < limit ||
+         !scheduler.WillBeginRendering(next_state))) {
         return;
     }
     // The submission waits for the recording thread, which may be waiting for a compute
