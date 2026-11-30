@@ -2,6 +2,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #ifndef _WIN32
+#ifdef __APPLE__
+#include <os/signpost.h>
+#endif
 #include <set>
 #include <array>
 #include <atomic>
@@ -7186,6 +7189,22 @@ void Rasterizer::MarkPass(const GraphicsPipeline* pipeline, const RenderState& s
                                                                    .info.pixel_format)
                                                : std::string{"-"},
                                  u32(vs.pgm_hash), u32(ps ? ps->pgm_hash : 0));
+#ifdef __APPLE__
+        // tlg: TLG_PASS_SIGNPOSTS=1 (diagnostic): os_signpost events when the draw thread starts a
+        // shadow / 847x848 pass and when the recorder reaches it (Instruments os_signpost lane).
+        static const bool signposts = [] {
+            const char* env = std::getenv("TLG_PASS_SIGNPOSTS");
+            return env && *env == '1';
+        }();
+        if (signposts && (state.width == 847 || state.width == 1024 || state.width == 2048)) {
+            static os_log_t log = os_log_create("tlg", "pass");
+            const int w = state.width;
+            os_signpost_event_emit(log, OS_SIGNPOST_ID_EXCLUSIVE, "pass_produced", "w=%d", w);
+            scheduler.Record([w](vk::CommandBuffer) {
+                os_signpost_event_emit(log, OS_SIGNPOST_ID_EXCLUSIVE, "pass_recorded", "w=%d", w);
+            });
+        }
+#endif
     }
     if (!profiler) {
         return;

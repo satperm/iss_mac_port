@@ -1,3 +1,6 @@
+#ifdef __APPLE__
+#include <os/signpost.h>
+#endif
 #include <unordered_map>
 #include "tlg_perf_trace.h"
 #include "common/cpu_relax.h"
@@ -864,10 +867,28 @@ void Scheduler::SubmitExecution(SubmitInfo& info) {
         TlgCopy::FlushBatch();
         const u64 copies = host_copies_issued;
         Record([this, copy = info, copies, signal_value](vk::CommandBuffer cmdbuf) mutable {
+#ifdef __APPLE__
+            static const bool signposts = [] {
+                const char* env = std::getenv("TLG_PASS_SIGNPOSTS");
+                return env && *env == '1';
+            }();
+            static os_log_t log = os_log_create("tlg", "pass");
+            const auto wait_start = signposts ? std::chrono::steady_clock::now()
+                                              : std::chrono::steady_clock::time_point{};
+#endif
             while (host_copies_done.load(std::memory_order_acquire) < copies) {
                 std::this_thread::yield();
             }
             TlgCopy::WaitAsync();
+#ifdef __APPLE__
+            if (signposts) {
+                const auto us = std::chrono::duration_cast<std::chrono::microseconds>(
+                                    std::chrono::steady_clock::now() - wait_start)
+                                    .count();
+                os_signpost_event_emit(log, OS_SIGNPOST_ID_EXCLUSIVE, "submit_copywait", "us=%lld",
+                                       static_cast<long long>(us));
+            }
+#endif
             Check(cmdbuf.end());
             static constexpr std::array<vk::PipelineStageFlags, 4> masks = {
                 vk::PipelineStageFlagBits::eAllCommands, vk::PipelineStageFlagBits::eColorAttachmentOutput,
