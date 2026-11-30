@@ -2541,10 +2541,43 @@ static inline s32 PerformSubmitNow(u32 count, const u32* dcb_gpu_addrs[], u32* d
     return ORBIS_OK;
 }
 
+// tlg: TLG_SUBMIT_TIMING=1 (diagnostic): when the game's graphics submissions of a frame arrive, in ms after
+// the previous SubmitDone (frame start), averaged every 5 s per submission index; plus the SubmitDone itself.
+namespace {
+struct SubmitTiming {
+    bool on = [] { const char* e = std::getenv("TLG_SUBMIT_TIMING"); return e && *e == '1'; }();
+    std::chrono::steady_clock::time_point frame_start{}, window{};
+    std::array<double, 8> sum{}; std::array<u32, 8> n{}; u32 index = 0; double done_sum = 0; u32 frames = 0;
+    void Submit() {
+        if (!on || frame_start == std::chrono::steady_clock::time_point{}) return;
+        const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - frame_start).count();
+        if (index < sum.size()) { sum[index] += ms; ++n[index]; }
+        ++index;
+    }
+    void Done() {
+        if (!on) return;
+        const auto now = std::chrono::steady_clock::now();
+        if (frame_start != std::chrono::steady_clock::time_point{}) {
+            done_sum += std::chrono::duration<double, std::milli>(now - frame_start).count(); ++frames;
+        }
+        frame_start = now; index = 0;
+        if (window == std::chrono::steady_clock::time_point{}) window = now;
+        if (now - window > std::chrono::seconds(5) && frames) {
+            std::printf("Submit timing (ms after frame start): done %.2f;", done_sum / frames);
+            for (u32 i = 0; i < sum.size(); ++i) if (n[i]) std::printf(" #%u %.2f (%u)", i, sum[i] / n[i], n[i]);
+            std::printf("\n");
+            sum = {}; n = {}; done_sum = 0; frames = 0; window = now;
+        }
+    }
+};
+SubmitTiming g_submit_timing;
+} // namespace
+
 s32 PS4_SYSV_ABI sceGnmSubmitAndFlipCommandBuffers(u32 count, u32* dcb_gpu_addrs[],
                                                    u32* dcb_sizes_in_bytes, u32* ccb_gpu_addrs[],
                                                    u32* ccb_sizes_in_bytes, u32 vo_handle,
                                                    u32 buf_idx, u32 flip_mode, s64 flip_arg) {
+    g_submit_timing.Submit();
     return sceGnmSubmitAndFlipCommandBuffersForWorkload(
         count, count, dcb_gpu_addrs, dcb_sizes_in_bytes, ccb_gpu_addrs, ccb_sizes_in_bytes,
         vo_handle, buf_idx, flip_mode, flip_arg);
@@ -2618,6 +2651,7 @@ s32 PS4_SYSV_ABI sceGnmSubmitCommandBuffersForWorkload(u32 workload, u32 count,
                                                        u32* dcb_sizes_in_bytes,
                                                        const u32* ccb_gpu_addrs[],
                                                        u32* ccb_sizes_in_bytes) {
+    g_submit_timing.Submit();
     HLE_TRACE;
     LOG_DEBUG(Lib_GnmDriver, "called");
 
@@ -2655,6 +2689,7 @@ s32 PS4_SYSV_ABI sceGnmSubmitCommandBuffersForWorkload(u32 workload, u32 count,
                          const_cast<const u32**>(ccb_gpu_addrs), ccb_sizes_in_bytes);
 }
 
+
 s32 PS4_SYSV_ABI sceGnmSubmitCommandBuffers(u32 count, const u32* dcb_gpu_addrs[],
                                             u32* dcb_sizes_in_bytes, const u32* ccb_gpu_addrs[],
                                             u32* ccb_sizes_in_bytes) {
@@ -2664,6 +2699,7 @@ s32 PS4_SYSV_ABI sceGnmSubmitCommandBuffers(u32 count, const u32* dcb_gpu_addrs[
 
 s32 PS4_SYSV_ABI sceGnmSubmitDone() {
     HLE_TRACE;
+    g_submit_timing.Done();
     LOG_DEBUG(Lib_GnmDriver, "called");
     std::scoped_lock lk{m_submit_lock};
     WaitGpuIdle();
