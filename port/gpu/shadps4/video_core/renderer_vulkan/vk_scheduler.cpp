@@ -863,7 +863,7 @@ void Scheduler::SubmitExecution(SubmitInfo& info) {
         // waits for all of them (TlgCopy::WaitAsync) before it submits.
         TlgCopy::FlushBatch();
         const u64 copies = host_copies_issued;
-        Record([this, copy = info, copies](vk::CommandBuffer cmdbuf) mutable {
+        Record([this, copy = info, copies, signal_value](vk::CommandBuffer cmdbuf) mutable {
             while (host_copies_done.load(std::memory_order_acquire) < copies) {
                 std::this_thread::yield();
             }
@@ -894,6 +894,8 @@ void Scheduler::SubmitExecution(SubmitInfo& info) {
                 return submit_queue.submit(submit_info, copy.fence);
             }();
             ASSERT_MSG(result != vk::Result::eErrorDeviceLost, "Device lost during submit");
+            submitted_tick.store(signal_value, std::memory_order_release);
+            submitted_tick.notify_all();
             current_cmdbuf = command_pool.Commit();
             Check(current_cmdbuf.begin(vk::CommandBufferBeginInfo{
                 .flags = vk::CommandBufferUsageFlagBits::eOneTimeSubmit}));
@@ -945,6 +947,8 @@ void Scheduler::SubmitExecution(SubmitInfo& info) {
         return submit_queue.submit(submit_info, info.fence);
     }();
     ASSERT_MSG(submit_result != vk::Result::eErrorDeviceLost, "Device lost during submit");
+    submitted_tick.store(signal_value, std::memory_order_release);
+    submitted_tick.notify_all();
 
     work_semaphore.Refresh();
     AllocateWorkerCommandBuffers();
