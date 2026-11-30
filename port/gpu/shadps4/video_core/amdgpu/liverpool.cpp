@@ -1653,9 +1653,21 @@ Liverpool::Task Liverpool::ProcessGraphics(std::span<const u32> dcb, std::span<c
                 // there are no other submits to yield to we can sleep the thread
                 // instead and allow other tasks to run.
                 const u64* wait_addr = wait_reg_mem->Address<u64*>();
+                // tlg: a label wait already met (TLG_VO_EARLY_RELEASE resets labels when the next flip
+                // is prepared) neither drains the draw pipe nor sleeps.
+                if (vo_port->IsVoLabel(wait_addr) && wait_reg_mem->Test(regs.reg_array)) {
+                    break;
+                }
                 if (vo_port->IsVoLabel(wait_addr) &&
                     num_submits == mapped_queues[GfxQueueId].submits.size()) {
                     if (rasterizer) {
+                        static const bool drain_log = std::getenv("TLG_WAIT_DRAIN_LOG") != nullptr;
+                        if (drain_log && !rasterizer->DrawPipeIdle()) [[unlikely]] {
+                            static u64 vo_drains = 0;
+                            if (++vo_drains % 500 == 0) {
+                                std::printf("WaitRegMem VO-label drains so far: %llu\n", (unsigned long long)vo_drains);
+                            }
+                        }
                         rasterizer->DrainDrawPipe(static_cast<u32>(opcode));
                     }
                     vo_port->WaitVoLabel([&] { return wait_reg_mem->Test(regs.reg_array); });
@@ -1711,6 +1723,29 @@ Liverpool::Task Liverpool::ProcessGraphics(std::span<const u32> dcb, std::span<c
                                                                  : std::chrono::steady_clock::time_point{};
                 while (!wait_reg_mem->Test(regs.reg_array)) {
                     if (rasterizer && !rasterizer->DrawPipeIdle()) {
+                        // tlg: TLG_WAIT_DRAIN_LOG=1 (diagnostic): which waits drain the draw pipe.
+                        static const bool drain_log = [] {
+                            const char* env = std::getenv("TLG_WAIT_DRAIN_LOG");
+                            return env && *env == '1';
+                        }();
+                        if (drain_log) [[unlikely]] {
+                            static std::map<u64, u32> drained;
+                            static auto last = std::chrono::steady_clock::now();
+                            const u64 a = wait_reg_mem->mem_space.Value() == PM4CmdWaitRegMem::MemSpace::Memory
+                                              ? wait_reg_mem->Address<VAddr>() : u64(wait_reg_mem->poll_addr_lo_raw);
+                            ++drained[a];
+                            if (std::chrono::steady_clock::now() - last > std::chrono::seconds(5)) {
+                                last = std::chrono::steady_clock::now();
+                                std::printf("WaitRegMem drains (5 s):");
+                                for (const auto& [addr, n] : drained) {
+                                    std::printf(" [%#llx n %u ref %#x func %u vo %d]", (unsigned long long)addr, n,
+                                                wait_reg_mem->ref, u32(wait_reg_mem->function.Value()),
+                                                int(vo_port && vo_port->IsVoLabel(reinterpret_cast<const u64*>(addr))));
+                                }
+                                std::printf("\n");
+                                drained.clear();
+                            }
+                        }
                         rasterizer->DrainDrawPipe(static_cast<u32>(opcode));
                         continue;
                     }
