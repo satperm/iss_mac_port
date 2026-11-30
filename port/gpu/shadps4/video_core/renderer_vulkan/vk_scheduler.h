@@ -1062,6 +1062,24 @@ private:
     void RecorderThread(std::stop_token stoken);
     std::atomic<u64> submitted_tick{0}; ///< tlg: highest tick whose submission is queued
 
+public:
+    /// tlg: the last push constants recorded through Pipeline::BindResources in this command buffer
+    /// (TLG_PUSH_SKIP): an identical push with the same layout and stages is not recorded again.
+    /// Anything else that records graphics push constants calls InvalidatePushCache().
+    struct PushCache {
+        VkPipelineLayout layout{};
+        u32 stages{};
+        u64 tick{~0ull};
+        u32 size{};
+        std::array<u8, 1024> data{};
+        u64 hits{}, misses{};
+    } push_cache;
+    void InvalidatePushCache() noexcept {
+        push_cache.tick = ~0ull;
+    }
+
+private:
+
     void SubmitExecution(SubmitInfo& info);
 
     void PriorityPendingOpsThread(std::stop_token stoken);

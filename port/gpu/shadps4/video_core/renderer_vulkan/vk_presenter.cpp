@@ -812,6 +812,7 @@ Frame* Presenter::PrepareFrame(const Libraries::VideoOut::BufferAttributeGroup& 
     // the post process pass still sRGB encoded and has to be decoded there instead.
     pp_settings.srgb_input =
         attribute.attrib.pixel_format == Libraries::VideoOut::PixelFormat::A2R10G10B10Srgb;
+    draw_scheduler.InvalidatePushCache(); // tlg: the post-process pass pushes fragment constants
     if (defer) {
         // FSR and the post-process pass are only used here: on the recording thread, in order.
         draw_scheduler.Record([this, frame, image_view, image_size, fsr = fsr_settings,
