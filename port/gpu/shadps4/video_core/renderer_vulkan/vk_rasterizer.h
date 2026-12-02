@@ -670,6 +670,11 @@ private:
     u32 dispatch_flags{}; ///< the flags of the dispatch being recorded
     std::unique_ptr<Scheduler> acb_scheduler;
     bool acb_needs_main{false};
+    u64 acb_flip_gen = 0;
+public:
+    /// tlg: the main scheduler's current tick (TLG_ACB_FRAME_SYNC=3, from the recording thread at flips).
+    [[nodiscard]] u64 MainTick() const noexcept { return scheduler.CurrentTick(); }
+private: ///< tlg: TLG_ACB_FRAME_SYNC: the flip count the compute queue last synced to
     /// tlg: compute fences signalled inside a command buffer: a VkEvent per fence, whose
     /// MTLSharedEvent the CPU sees (with the data written before it) while the buffer still runs;
     /// a thread then writes the label. Fewer command buffers: each costs the GPU ~0.5 ms.

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #pragma once
+#include <array>
 
 #include <cstdlib>
 
@@ -257,7 +258,7 @@ private:
     Task ProcessGraphics(std::span<const u32> dcb, std::span<const u32> ccb, u64 seq = NoSeq);
     Task ProcessCeUpdate(std::span<const u32> ccb);
     template <bool is_indirect = false>
-    Task ProcessCompute(std::span<const u32> acb, u32 vqid);
+    Task ProcessCompute(std::span<const u32> acb, u32 vqid, u64 flips_before = 0);
 
     void ProcessCommands();
     void Process(std::stop_token stoken);
@@ -276,6 +277,21 @@ private:
     /// tlg: TLG_COMPUTE_FAIRNESS: compute submissions not finished yet, and the graphics packets
     /// processed since the graphics queue last gave way to them (ProcessGraphics).
     std::atomic<u32> asc_submits{};
+public:
+    /// tlg: TLG_ACB_FRAME_SYNC: flips the guest submitted (gnmdriver, game thread) and the graphics queue parsed
+    /// (command processor). A compute submission waits until the graphics queue parsed every flip submitted
+    /// before it, then its first dispatch on the compute queue waits for the graphics work recorded so far.
+    static inline std::atomic<u64> tlg_flips_submitted{0}, tlg_flips_parsed{0};
+    /// TLG_ACB_FRAME_SYNC=2: flips the recording thread ran (SignalFlip), the main-queue tick of the last indirect
+    /// draw (GPU particles) recorded before each, and that tick for the latest flip.
+    static inline std::atomic<u64> tlg_flips_recorded{0}, tlg_last_indirect_tick{0}, tlg_flip_indirect_tick{0};
+    /// TLG_ACB_MAIN_VQIDS=<n>[,<n>...]: these compute queues (0-based vqid) run on the main queue in order (their
+    /// dispatches, GDS/memory copies and fences); the others keep the compute queue. Set per packet.
+    static inline std::atomic<bool> tlg_acb_vqid_main{false};
+    /// TLG_ACB_FRAME_SYNC=3: the main-queue tick at each recorded flip (ring by flip count).
+    static inline std::array<std::atomic<u64>, 8> tlg_flip_ticks{};
+    static bool AcbMainVqid(u32 vqid);
+private:
     u32 gfx_packets_since_yield{};
 
     VAddr indirect_args_addr{};

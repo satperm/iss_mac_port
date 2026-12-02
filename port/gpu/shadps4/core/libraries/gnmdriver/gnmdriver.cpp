@@ -2398,6 +2398,7 @@ static inline s32 PatchFlipRequest(u32* cmdbuf, u32 size, u32 vo_handle, u32 buf
     write_lock->data[0] = 1;
 
     auto* nop = reinterpret_cast<PM4CmdNop*>(cmdbuf + 5);
+    AmdGpu::Liverpool::tlg_flips_submitted.fetch_add(1, std::memory_order_release);  // tlg: TLG_ACB_FRAME_SYNC
 
     if (backup[1] == PM4CmdNop::PayloadType::PrepareFlip) {
         nop->header = PM4Type3Header{PM4ItOpcode::Nop, 0x39};

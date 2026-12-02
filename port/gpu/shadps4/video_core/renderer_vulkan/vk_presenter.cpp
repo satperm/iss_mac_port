@@ -252,6 +252,107 @@ struct FrameShots {
         }
     }
 };
+
+// tlg: TLG_LUMA_FILE=<path>: every presented game frame, a 64x36 grey thumbnail (box average) appended to <path>
+// as {u32 frame, 2304 bytes}, read back without stalling the present (four buffers, fences polled; a frame
+// whose fence is not done three frames later is waited for up to 30 ms or dropped). For unattended
+// one-frame flicker detection (screenshots are at most 20 a second).
+struct LumaTap {
+    static constexpr u32 kSlots = 4, kW = 64, kH = 36;
+    FILE* file = nullptr;
+    VkBuffer buffer[kSlots]{};
+    VmaAllocation allocation[kSlots]{};
+    void* mapped[kSlots]{};
+    u64 size = 0;
+    u32 width = 0, height = 0, frame = 0, recorded_slot = 0;
+    bool bgra = false, pending = false;
+    struct Entry { vk::Fence fence; u32 slot, frame, w, h; };
+    std::vector<Entry> queue;
+    LumaTap() {
+        if (const char* env = std::getenv("TLG_LUMA_FILE"); env && *env) {
+            file = std::fopen(env, "wb");
+        }
+    }
+    void Record(const Instance& instance, vk::CommandBuffer cmdbuf, vk::Image image, u32 w, u32 h, vk::Format format) {
+        if (!file) return;
+        const u64 needed = u64(w) * h * 4;
+        if (needed > size) {
+            for (u32 i = 0; i < kSlots; ++i) {
+                if (buffer[i]) vmaDestroyBuffer(instance.GetAllocator(), buffer[i], allocation[i]);
+                const VkBufferCreateInfo buffer_ci{.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = needed,
+                                                   .usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT};
+                const VmaAllocationCreateInfo alloc_ci{.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT |
+                                                                VMA_ALLOCATION_CREATE_MAPPED_BIT,
+                                                       .usage = VMA_MEMORY_USAGE_AUTO};
+                VmaAllocationInfo info{};
+                if (vmaCreateBuffer(instance.GetAllocator(), &buffer_ci, &alloc_ci, &buffer[i], &allocation[i], &info) != VK_SUCCESS) {
+                    std::fclose(file); file = nullptr; return;
+                }
+                mapped[i] = info.pMappedData;
+            }
+            size = needed;
+            queue.clear();
+        }
+        recorded_slot = frame % kSlots;
+        const vk::BufferImageCopy region{.imageSubresource = {vk::ImageAspectFlagBits::eColor, 0, 0, 1},
+                                         .imageExtent = {w, h, 1}};
+        cmdbuf.copyImageToBuffer(image, vk::ImageLayout::eTransferSrcOptimal, vk::Buffer{buffer[recorded_slot]}, region);
+        const vk::MemoryBarrier to_host{.srcAccessMask = vk::AccessFlagBits::eTransferWrite,
+                                        .dstAccessMask = vk::AccessFlagBits::eHostRead};
+        cmdbuf.pipelineBarrier(vk::PipelineStageFlagBits::eTransfer, vk::PipelineStageFlagBits::eHost, {}, to_host, {}, {});
+        width = w; height = h;
+        bgra = vk::to_string(format).starts_with("B8G8R8A8");
+        pending = true;
+    }
+    void Emit(const Instance& instance, const Entry& e) {
+        vmaInvalidateAllocation(instance.GetAllocator(), allocation[e.slot], 0, VK_WHOLE_SIZE);
+        const auto* px = static_cast<const u8*>(mapped[e.slot]);
+        u8 out[kW * kH];
+        for (u32 cy = 0; cy < kH; ++cy) {
+            for (u32 cx = 0; cx < kW; ++cx) {
+                const u32 x0 = cx * e.w / kW, x1 = (cx + 1) * e.w / kW, y0 = cy * e.h / kH, y1 = (cy + 1) * e.h / kH;
+                u64 sum = 0, n = 0;
+                for (u32 y = y0; y < y1; y += 2) {
+                    for (u32 x = x0; x < x1; x += 2) {
+                        const u8* p = px + (u64(y) * e.w + x) * 4;
+                        sum += (u32(p[0]) * 2 + u32(p[1]) * 5 + u32(p[2])) / 8;  // ~luma, channel order irrelevant enough
+                        ++n;
+                    }
+                }
+                out[cy * kW + cx] = u8(n ? sum / n : 0);
+            }
+        }
+        std::fwrite(&e.frame, 4, 1, file);
+        std::fwrite(out, 1, sizeof(out), file);
+    }
+    void Write(const Instance& instance, vk::Fence done) {
+        if (!file) return;
+        if (pending) {
+            pending = false;
+            queue.push_back({done, recorded_slot, frame, width, height});
+            ++frame;
+        }
+        const auto device = instance.GetDevice();
+        while (!queue.empty()) {
+            const Entry e = queue.front();
+            vk::Result r = device.getFenceStatus(e.fence);
+            if (r != vk::Result::eSuccess && queue.size() >= kSlots - 1) {
+                r = device.waitForFences(e.fence, true, 30'000'000);
+            }
+            if (r == vk::Result::eSuccess) {
+                Emit(instance, e);
+            } else if (queue.size() < kSlots - 1) {
+                break;
+            }
+            queue.erase(queue.begin());
+        }
+        if ((frame & 255) == 0) std::fflush(file);
+    }
+};
+LumaTap& Luma() {
+    static LumaTap tap;
+    return tap;
+}
 FrameShots& Shots() {
     static FrameShots shots;
     return shots;
@@ -1132,6 +1233,8 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame)
         if (is_game_frame) {
             Shots().Record(instance, cmdbuf, frame->image, frame->width, frame->height,
                            swapchain.GetSurfaceFormat().format);
+            Luma().Record(instance, cmdbuf, frame->image, frame->width, frame->height,
+                          swapchain.GetSurfaceFormat().format);
         }
         // tlg: the settings menu / FPS counter over the frame, at display resolution.
         const bool overlay = TlgOverlay::Visible();
@@ -1198,6 +1301,7 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame)
     info.AddSignal(frame->present_done);
     scheduler.Flush(info);
     Shots().Write(instance, frame->present_done);
+    Luma().Write(instance, frame->present_done);
 
     // Present to swapchain.
     bool recreate = false;

@@ -2142,6 +2142,7 @@ void IndirectStats(u64 vs, u32 prim, bool indexed, VAddr args, u32 max_count, bo
 void Rasterizer::DrawIndirectRecord(const GraphicsPipeline* pipeline, bool is_indexed,
                                     const IndirectDraw& indirect) {
     CountTessDraw(pipeline, true);
+    AmdGpu::Liverpool::tlg_last_indirect_tick.store(scheduler.CurrentTick(), std::memory_order_relaxed);
 #ifdef __APPLE__
     // tlg (macOS, diagnostic): TLG_MAC_SKIP_RECT_INDIRECT=1 drops indirect rect/quad-list draws
     // (GPU particles), to tell whether MoltenVK's tessellation emulation of them breaks frames.
@@ -2775,6 +2776,51 @@ Scheduler* Rasterizer::AcbTarget(const Shader::Info& cs, u32 flags, u64 main_rec
     routed.fetch_add(1, std::memory_order_relaxed);
     std::scoped_lock lock{acb_scheduler->CompanionMutex()};
     AcbFlushCopies();
+    // tlg: TLG_ACB_FRAME_SYNC: the first compute-queue dispatch after a flip waits for the graphics work recorded
+    // so far (frame N-1 included: AmdGpu::Liverpool::ProcessCompute let the graphics queue parse it first).
+    static const int frame_sync = [] {
+        const char* v = std::getenv("TLG_ACB_FRAME_SYNC");
+        return v ? std::atoi(v) : 0;
+    }();
+    if (frame_sync == 3) {
+        // the game's per-frame buffers are paired by frame parity: with two frames in flight, frame N's compute
+        // rewrites what frame N-2's graphics may still draw. Wait for the main queue up to the flip before the last.
+        const u64 flips = AmdGpu::Liverpool::tlg_flips_recorded.load(std::memory_order_acquire);
+        if (flips != acb_flip_gen && flips >= 2) {
+            acb_flip_gen = flips;
+            const u64 tick = AmdGpu::Liverpool::tlg_flip_ticks[(flips - 1) & 7].load(std::memory_order_relaxed);
+            static std::atomic<u64> calls{0}, gpu_waits{0};
+            if (tick && !scheduler.IsFree(tick)) {
+                if (tick >= scheduler.CurrentTick()) {
+                    scheduler.Flush();
+                }
+                acb_scheduler->WaitNextSubmit(scheduler.GetWorkSemaphore()->Handle(), tick);
+                gpu_waits.fetch_add(1, std::memory_order_relaxed);
+            }
+            if ((calls.fetch_add(1, std::memory_order_relaxed) + 1) % 1200 == 0) {
+                std::printf("ACB frame sync: %llu GPU waits in 1200 frames\n", (unsigned long long)gpu_waits.exchange(0));
+            }
+        }
+    } else if (frame_sync == 2) {
+        // only up to frame N-1's last indirect draw (its GPU particles): its later passes overlap this compute
+        const u64 flips = AmdGpu::Liverpool::tlg_flips_recorded.load(std::memory_order_acquire);
+        if (flips != acb_flip_gen) {
+            acb_flip_gen = flips;
+            const u64 tick = AmdGpu::Liverpool::tlg_flip_indirect_tick.load(std::memory_order_relaxed);
+            if (tick) {
+                if (tick >= scheduler.CurrentTick()) {
+                    scheduler.Flush();
+                }
+                acb_scheduler->WaitNextSubmit(scheduler.GetWorkSemaphore()->Handle(), tick);
+            }
+        }
+    } else if (frame_sync) {
+        const u64 parsed = AmdGpu::Liverpool::tlg_flips_parsed.load(std::memory_order_acquire);
+        if (parsed != acb_flip_gen) {
+            acb_flip_gen = parsed;
+            acb_needs_main = true;
+        }
+    }
     // A binding that recorded on the main scheduler (an upload) must run first.
     if (acb_needs_main || scheduler.RecordCount() != main_records) {
         main_waits.fetch_add(1, std::memory_order_relaxed);
@@ -2792,6 +2838,9 @@ Scheduler* Rasterizer::AcbTarget(const Shader::Info& cs, u32 flags, u64 main_rec
 }
 
 bool Rasterizer::AcbFillGds(u32 offset, u32 num_bytes, u32 value) {
+    if (AmdGpu::Liverpool::tlg_acb_vqid_main.load(std::memory_order_relaxed)) {
+        return false;  // tlg: TLG_ACB_MAIN_VQIDS
+    }
     if (!acb_scheduler || !buffer_cache.UnifiedAlias()) {
         return false;
     }
@@ -2810,6 +2859,9 @@ bool Rasterizer::AcbFillGds(u32 offset, u32 num_bytes, u32 value) {
 }
 
 bool Rasterizer::AcbCopyGds(VAddr dst, u32 gds_offset, u32 num_bytes) {
+    if (AmdGpu::Liverpool::tlg_acb_vqid_main.load(std::memory_order_relaxed)) {
+        return false;  // tlg: TLG_ACB_MAIN_VQIDS
+    }
     if (!acb_scheduler || !buffer_cache.UnifiedAlias() || !buffer_cache.IsUnified(dst, num_bytes)) {
         return false;
     }
@@ -3059,6 +3111,9 @@ void Rasterizer::AcbIdle(void* context) {
 }
 
 bool Rasterizer::AcbCopyMemory(VAddr dst, VAddr src, u32 num_bytes) {
+    if (AmdGpu::Liverpool::tlg_acb_vqid_main.load(std::memory_order_relaxed)) {
+        return false;  // tlg: TLG_ACB_MAIN_VQIDS
+    }
     if (!acb_scheduler || !buffer_cache.UnifiedAlias() || !buffer_cache.IsUnified(dst, num_bytes) ||
         !buffer_cache.IsUnified(src, num_bytes) || ((dst | src | num_bytes) & 3) != 0 || num_bytes == 0) {
         return false;
