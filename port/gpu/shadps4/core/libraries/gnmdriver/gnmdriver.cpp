@@ -2500,6 +2500,43 @@ static inline s32 PerformSubmitNow(u32 count, const u32* dcb_gpu_addrs[], u32* d
         send_init_packet = false;
     }
 
+    // tlg: TLG_SUBMIT_MERGE=1: DCBs that follow each other in memory (and have no CCB) go to the command processor
+    // as one buffer, without copying: the game's own DCB copy mode merged them but broke the frames-ahead build.
+    static const bool merge = [] {
+        const char* v = std::getenv("TLG_SUBMIT_MERGE");
+        return v && *v == '1';
+    }();
+    if (merge && count > 1) {
+        static u64 calls = 0, in_chunks = 0, out_chunks = 0;
+        u32 out = 0;
+        std::array<const u32*, 256> addrs{};
+        std::array<u32, 256> sizes{};
+        for (u32 i = 0; i < count && out < addrs.size(); ++i) {
+            const bool no_ccb = !ccb_sizes_in_bytes || ccb_sizes_in_bytes[i] == 0;
+            if (out && no_ccb && (!ccb_sizes_in_bytes || ccb_sizes_in_bytes[i] == 0) &&
+                addrs[out - 1] + sizes[out - 1] / 4 == dcb_gpu_addrs[i] &&
+                u64(sizes[out - 1]) + dcb_sizes_in_bytes[i] <= 0x3ffffcu * 4 &&
+                (!ccb_sizes_in_bytes || ccb_sizes_in_bytes[i - 1] == 0)) {
+                sizes[out - 1] += dcb_sizes_in_bytes[i];
+                continue;
+            }
+            addrs[out] = dcb_gpu_addrs[i];
+            sizes[out] = dcb_sizes_in_bytes[i];
+            ++out;
+        }
+        in_chunks += count; out_chunks += out;
+        if (++calls % 600 == 0) {
+            std::printf("Submit merge: %llu DCBs -> %llu in 600 submits\n", (unsigned long long)in_chunks,
+                        (unsigned long long)out_chunks);
+            in_chunks = out_chunks = 0;
+        }
+        if (out < count && (!ccb_gpu_addrs || [&] { for (u32 i = 0; i < count; ++i) if (ccb_sizes_in_bytes && ccb_sizes_in_bytes[i]) return false; return true; }())) {
+            for (u32 i = 0; i < out; ++i) {
+                liverpool->SubmitGfx(std::span{addrs[i], sizes[i] >> 2}, {});
+            }
+            return ORBIS_OK;
+        }
+    }
     for (auto cbpair = 0u; cbpair < count; ++cbpair) {
         const auto* ccb = ccb_gpu_addrs ? ccb_gpu_addrs[cbpair] : nullptr;
         const auto ccb_size_in_bytes = ccb_sizes_in_bytes ? ccb_sizes_in_bytes[cbpair] : 0;
