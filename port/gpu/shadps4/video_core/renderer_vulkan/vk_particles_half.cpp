@@ -241,10 +241,23 @@ bool ParticlesHalf::Redirect(RenderState& state, std::array<float, 2>& target_sc
         scheduler.EndRendering();
         const u32 w = (state.width + 1) / 2, h = (state.height + 1) / 2;
         current = nullptr;
+        // tlg: TLG_PARTICLES_HALF_PAIR=1: two images per size, used in turn, so a run never clears the image the
+        // previous run's composite may still read (two frames in flight).
+        static const bool pair = [] {
+            const char* v = std::getenv("TLG_PARTICLES_HALF_PAIR");
+            return v && *v == '1';
+        }();
+        size_t same = 0;
         for (size_t i = 0; i < half_count; ++i) {
             if (halves[i].width == w && halves[i].height == h) {
-                current = &halves[i];
+                ++same;
+                if (!current || halves[i].last_run < current->last_run) {
+                    current = &halves[i];
+                }
             }
+        }
+        if (pair && same == 1) {
+            current = nullptr; // make the second image of this size
         }
         if (!current) {
             if (half_count == halves.size()) {
@@ -281,6 +294,7 @@ bool ParticlesHalf::Redirect(RenderState& state, std::array<float, 2>& target_sc
             std::printf("Particles: half-resolution image %ux%u (%zu sizes)\n", w, h, half_count);
             current = &half;
         }
+        current->last_run = runs + 1;
         StartRun();
         ++runs;
         // Every 10 s: runs (each one a clear and a full-screen composite) and draws.

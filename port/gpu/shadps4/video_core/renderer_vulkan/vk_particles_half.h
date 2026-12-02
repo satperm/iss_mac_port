@@ -58,8 +58,9 @@ private:
         VideoCore::UniqueImage image;
         vk::UniqueImageView view;
         u32 width = 0, height = 0;
+        u64 last_run = 0; ///< tlg: TLG_PARTICLES_HALF_PAIR: the run that last used it
     };
-    std::array<Half, 4> halves;
+    std::array<Half, 8> halves;
     size_t half_count = 0;
     Half* current = nullptr; ///< of the open run
 
