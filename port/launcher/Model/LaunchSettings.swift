@@ -173,8 +173,9 @@ enum PerformancePreset: String, CaseIterable, Identifiable {
     /// Auto for every preset: Off (no shared memory, write-tracked guest pages) measured 23-25% slower on an
     /// M3 Max (truck 85 -> 65, village 77 -> 59) and crashed Rosetta on macOS 26.6 (issue #71).
     var particles: ParticleMode { .auto }
-    /// Fire and smoke at half resolution on slower Macs (village 4K: Lower 32.1 -> 36.4 FPS with it).
-    var particlesHalf: Bool { self != .standard }
+    /// Fire and smoke at half resolution on every preset (2026-12-02, owner looked at it: village 1080p
+    /// 77.2 -> 83.1 FPS, 4K: Lower 32.1 -> 36.4; truck, bridge, Seattle unchanged).
+    var particlesHalf: Bool { true }
     var shadowDetail: ShadowDetail { .full }
 }
 
@@ -200,7 +201,7 @@ struct LaunchSettings: Equatable {
     var shadowDetail = ShadowDetail.full
     var particles = ParticleMode.auto
     /// TLG_PARTICLES_HALF: fire and smoke drawn at half resolution (GPU-bound Macs).
-    var particlesHalf = false
+    var particlesHalf = true
     var textLanguage = "1"
     var voiceLanguage = ""
     var gpuProcess = true
@@ -263,7 +264,7 @@ struct LaunchSettings: Equatable {
         textLanguage = value("TLG_LANGUAGE").flatMap { code in GameLanguage.text.contains { $0.code == code } ? code : nil } ?? "1"
         voiceLanguage = value("TLG_AUDIO_LANGUAGE") ?? ""
         particles = value("TLG_PARTICLES").flatMap(ParticleMode.init(rawValue:)) ?? .auto
-        particlesHalf = flag("TLG_PARTICLES_HALF", false)
+        particlesHalf = flag("TLG_PARTICLES_HALF", true)
         gpuProcess = flag("TLG_GPU_PROCESS", true)
         keys = KeyMap(string: value(KeyMap.variable))
     }
@@ -292,7 +293,7 @@ struct LaunchSettings: Equatable {
         set("TLG_QUALITY_TARGET_FPS", holdFrameRate == .off ? nil : holdFrameRate.rawValue)
         set("TLG_SHADOW_CASCADES", shadowDetail == .full ? nil : shadowDetail.rawValue)
         set("TLG_PARTICLES", particles == .auto ? nil : particles.rawValue)
-        set("TLG_PARTICLES_HALF", particlesHalf ? "1" : nil)
+        set("TLG_PARTICLES_HALF", particlesHalf ? "1" : "0")
         set("TLG_LANGUAGE", textLanguage)
         set("TLG_AUDIO_LANGUAGE", voiceLanguage.isEmpty ? nil : voiceLanguage)
         set("TLG_GPU_PROCESS", gpuProcess ? nil : "0")

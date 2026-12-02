@@ -60,3 +60,13 @@ Results (M3 Max; lib_ab, medians; village = burning village save):
 
 Chase, smoke and coals saves 120 s each with it on: no crash lines. Screenshots (4K PNG): same fires, slightly softer
 flame edges, no blocks, seams or halos seen. Not yet in the "Slower Mac" preset: the owner looks at it first.
+
+## On by default (2026-12-02)
+
+The owner looked at the burning village with half-resolution particles and kept them. Measured again under Rosetta
+(`lib_ab`, 3 x 60 s, medians, M3 Max): truck 87.8 / 87.2, bridge 110.2 / 111.9, Seattle 86.1 / 85.9,
+village 77.2 / **83.1** (off / half). A 10-minute walk through the village at 4K67 (per-frame 64x36 thumbnails,
+single-frame dips and haze on/off counted) shows no flicker with either setting under Rosetta: off 0 dips and 2 luma
+jumps, half 3 small dips and 4 jumps, and 52.6 / 58.7 FPS while walking. The launcher now ticks
+"Fire and smoke at half resolution" by default on every preset and saves an explicit `TLG_PARTICLES_HALF=0` when a
+player turns it off.
