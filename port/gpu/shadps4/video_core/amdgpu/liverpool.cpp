@@ -2373,7 +2373,15 @@ Liverpool::Task Liverpool::ProcessCompute(std::span<const u32> acb, u32 vqid, u6
             break;
         }
         case PM4ItOpcode::ReleaseMem: {
-            acb_sync_pending = true;
+            // tlg: TLG_ACB_RELEASE_SYNC=0 (experiment): a RELEASE_MEM only signals when the work before it is done;
+            // on GCN the dispatches after it do not wait for it. Off: the next dispatch keeps the unordered run.
+            static const bool release_sync = [] {
+                const char* v = std::getenv("TLG_ACB_RELEASE_SYNC");
+                return !(v && *v == '0');
+            }();
+            if (release_sync) {
+                acb_sync_pending = true;
+            }
             AcbPacket(fmt::format("release_mem[data{},int{}]",
                                   u32(reinterpret_cast<const PM4CmdReleaseMem*>(header)->data_sel.Value()),
                                   u32(reinterpret_cast<const PM4CmdReleaseMem*>(header)->int_sel.Value())).c_str());

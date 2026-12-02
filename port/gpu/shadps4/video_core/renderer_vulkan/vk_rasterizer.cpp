@@ -2735,6 +2735,28 @@ Scheduler* Rasterizer::AcbTarget(const Shader::Info& cs, u32 flags, u64 main_rec
     if (!acb_scheduler || !(flags & 1u)) {
         return nullptr;
     }
+    // tlg: TLG_ACB_ASYNC_SHADERS=<hex>[,<hex>...] (experiment): only these compute shaders run on the compute queue;
+    // the game's other compute work (its particle simulation) stays on the main queue in order, where it cannot
+    // overtake the previous frame's graphics.
+    static const std::vector<u64> async_only = [] {
+        std::vector<u64> list;
+        if (const char* env = std::getenv("TLG_ACB_ASYNC_SHADERS")) {
+            for (const char* p = env; *p;) {
+                char* end = nullptr;
+                const u64 v = std::strtoull(p, &end, 16);
+                if (end == p) break;
+                list.push_back(v);
+                p = *end == ',' ? end + 1 : end;
+            }
+        }
+        return list;
+    }();
+    if (!async_only.empty() && std::find(async_only.begin(), async_only.end(), cs.pgm_hash) == async_only.end()) {
+        std::scoped_lock lock{acb_scheduler->CompanionMutex()};
+        AcbFlushCopies();
+        acb_needs_main = true;
+        return nullptr;
+    }
     static std::atomic<u64> routed{0}, kept{0}, main_waits{0};
     static const bool stats = [] {
         const char* v = std::getenv("TLG_ACB_PACKETS");
