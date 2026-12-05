@@ -13,6 +13,7 @@
 #include <CoreFoundation/CoreFoundation.h>
 #include "tlggpu.h"
 #include "iss_native_resolution.h"
+#include "iss_perf_patches.h"
 unsigned char g_variant_native; /* lifted variants of the native-resolution functions */
 
 extern uint64_t g_ib, g_isize, g_unres_base, g_unres_count;
@@ -124,6 +125,10 @@ static int game_main(int argc, char **argv) {
         }
         memcpy(image + rel[i].target, &value, 8);
     }
+    /* The launcher's quality preset and shadow detail (TLG_PERF_MODE, TLG_SHADOW_CASCADES) are data (the game's
+     * quality ladder row) the lifted code reads at run time: patch them here, as probe.c does. Their code bytes were
+     * already patched into the lifted build (build_from_game.sh; run_macos.sh keys the cache on them). */
+    if (native_gpu_enabled) iss_perf_patches(image, size);
     {   /* Native resolution (probe.c install_iss_native_resolution): ini iss_native_output/percent,
          * TLG_NATIVE_OUTPUT, TLG_RENDER_SCALE; the lifted variant functions read the patched sites live. */
         const char *cp = getenv("TLG_CONFIG"); FILE *cf = fopen(cp && *cp ? cp : "tlg.ini", "r");
