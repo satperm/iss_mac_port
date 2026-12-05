@@ -1,0 +1,56 @@
+# Builds the native Apple Silicon parts (port/native/README.md) for pull requests and pushes to macos: the native
+# executable, its GPU library and the kit's tools. No game files on the runner, so nothing runs: it only catches
+# changes that break the build of a part the release workflow packages.
+name: Native build check
+
+on:
+  pull_request:
+    branches: [macos]
+    paths: ['port/native/**', 'port/src/**', 'port/gpu/**', 'port/host/**', 'port/scripts/macos/**', '.github/workflows/native-check.yml']
+  push:
+    branches: [macos]
+    paths: ['port/native/**', 'port/src/**', 'port/gpu/**', 'port/host/**', 'port/scripts/macos/**', '.github/workflows/native-check.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  native:
+    runs-on: macos-26
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Tools
+        run: |
+          brew install cmake ninja nasm glslang pkgconf boost
+          arch -x86_64 /usr/bin/true 2>/dev/null || sudo softwareupdate --install-rosetta --agree-to-license
+
+      - name: Dependency cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            port/deps
+          key: deps-${{ runner.os }}-${{ hashFiles('port/scripts/macos/bootstrap_deps.sh', 'port/scripts/macos/build_moltenvk.sh', 'port/scripts/macos/patches/**', 'port/scripts/macos/package_app.sh') }}
+
+      # x86-64 first: it fetches Zydis, which the lifter is built from
+      - name: Dependencies
+        run: |
+          bash port/scripts/macos/bootstrap_deps.sh
+          ISS_DEPS_ARCH=arm64 bash port/scripts/macos/bootstrap_deps.sh
+
+      - name: Native GPU library, executable and kit tools
+        run: |
+          bash port/scripts/macos/build_gpu_native.sh
+          bash port/native/build_host.sh
+          # The kit without LLVM (the release workflow adds it): lifter, prepatch, native_res_image
+          mkdir -p "$RUNNER_TEMP/llvm-stub/bin" "$RUNNER_TEMP/llvm-stub/lib/clang/0/include"
+          touch "$RUNNER_TEMP/llvm-stub/bin/clang" "$RUNNER_TEMP/llvm-stub/bin/lld"
+          bash port/native/make_kit.sh "$RUNNER_TEMP/kit" "$RUNNER_TEMP/llvm-stub"
+          ls -la "$RUNNER_TEMP/kit/bin"
+
+      - name: Launcher tests
+        run: bash port/scripts/macos/build_launcher.sh --test

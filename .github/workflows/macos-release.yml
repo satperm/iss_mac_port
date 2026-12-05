@@ -43,6 +43,30 @@ jobs:
           bash port/build_macos.sh
           bash port/scripts/macos/build_launcher.sh
 
+      # The native Apple Silicon build (port/native/README.md): its executable, its GPU library and the kit that
+      # builds the game's code on the player's Mac, with clang + ld64.lld from the official LLVM release.
+      - name: LLVM for the native kit
+        uses: actions/cache@v4
+        with:
+          path: port/deps/llvm
+          key: llvm-23.1.5-macos-arm64-kit
+      - name: Native build
+        run: |
+          if [[ ! -x port/deps/llvm/bin/lld ]]; then
+              llvm=LLVM-23.1.5-macOS-ARM64
+              curl -fsSL -o "$RUNNER_TEMP/llvm.tar.xz" \
+                  "https://github.com/llvm/llvm-project/releases/download/llvmorg-23.1.5/$llvm.tar.xz"
+              echo "aba592b4a15e8f90c634c5367b51ec8418b8bcd2829865db331a17dc9418dcff  $RUNNER_TEMP/llvm.tar.xz" | shasum -a 256 -c
+              mkdir -p port/deps/llvm
+              tar -xJf "$RUNNER_TEMP/llvm.tar.xz" -C port/deps/llvm --strip-components 1 \
+                  "$llvm/bin/clang" "$llvm/bin/clang-23" "$llvm/bin/lld" "$llvm/lib/clang" 2>/dev/null ||
+              tar -xJf "$RUNNER_TEMP/llvm.tar.xz" -C port/deps/llvm --strip-components 1 "$llvm/bin" "$llvm/lib/clang"
+              rm -f "$RUNNER_TEMP/llvm.tar.xz"
+          fi
+          bash port/scripts/macos/build_gpu_native.sh
+          bash port/native/build_host.sh
+          bash port/native/make_kit.sh "$PWD/port/out/native-kit" "$PWD/port/deps/llvm"
+
       # Informational: the runner is a VM (its GPU and Rosetta differ from a real Mac).
       - name: Tests
         continue-on-error: true
