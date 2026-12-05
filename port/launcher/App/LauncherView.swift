@@ -60,6 +60,12 @@ struct LauncherView: View {
                     Button("Battery Settings…") { model.openBatterySettings() }
                         .controlSize(.small)
                 }
+                TimelineView(.periodic(from: .now, by: 2)) { _ in
+                    if let native = NativeStatus.current() {
+                        Text(native.text).font(.caption).foregroundStyle(.secondary)
+                            .help("The game's code is compiled for Apple Silicon from your own game files, once, at the first start (a failed build falls back to Rosetta). Set ISS_NATIVE=0 in launch.conf to always use Rosetta.")
+                    }
+                }
                 if model.running {
                     Text(model.detailedPhase.map { "Detailed benchmark, run \($0) of 2, don't touch the controls…" }
                          ?? (model.benchmarking ? "Benchmark running (90 s), don't touch the controls…"

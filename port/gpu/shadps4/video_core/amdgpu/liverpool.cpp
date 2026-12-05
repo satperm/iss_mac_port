@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <map>
 #include <string>
@@ -268,6 +269,32 @@ void Liverpool::Process(std::stop_token stoken) {
         // The same holds when sceGnmSubmitDone finds the GPU idle and does not block at all:
         // decoded (num_submits 0) is not done until then (work_retired).
         if (rasterizer) {
+            // tlg: TLG_LAZY_RETIRE=1: while the draw recording thread still works through this
+            // submission's draws, a new submission (or command) is taken up at once instead of
+            // after the drain; the GPU only counts as idle (retired) once the pipe ran dry with
+            // nothing new queued. The drain made the command thread wait for the recorder each
+            // time it caught up with the game (~12% of its time where the CPU is the limit).
+            static const bool lazy_retire = [] {
+                const char* env = std::getenv("TLG_LAZY_RETIRE");
+                return env && *env == '1';
+            }();
+            if (lazy_retire) {
+                bool more = false;
+                for (u32 spins = 0; !rasterizer->DrawPipeIdle(); ++spins) {
+                    if (num_submits.load(std::memory_order_relaxed) || num_commands) {
+                        more = true;
+                        break;
+                    }
+                    if (spins < 2048) {
+                        Common::CpuRelax();
+                    } else {
+                        std::this_thread::sleep_for(std::chrono::microseconds(20));
+                    }
+                }
+                if (more) {
+                    continue;
+                }
+            }
             rasterizer->DrainDrawPipe(Vulkan::DrawPipe::ReasonSubmissionEnd);
             rasterizer->WaitDeferredSignals();
         }
@@ -433,6 +460,13 @@ void RunIssTemporalMarker(Vulkan::Rasterizer& rasterizer, const u8* data) {
 }
 
 void SignalFlip(Vulkan::Rasterizer& rasterizer, const u8*) {
+    Liverpool::tlg_flip_indirect_tick.store(Liverpool::tlg_last_indirect_tick.load(std::memory_order_relaxed),
+                                            std::memory_order_relaxed);
+    {
+        const u64 n = Liverpool::tlg_flips_recorded.load(std::memory_order_relaxed) + 1;
+        Liverpool::tlg_flip_ticks[n & 7].store(rasterizer.MainTick(), std::memory_order_relaxed);
+        Liverpool::tlg_flips_recorded.store(n, std::memory_order_release);
+    }
     rasterizer.WaitDeferredSignals();
     rasterizer.LogFrameDraws();
     // TLG_GPU_PROFILE: frames end at flips when no upscaler finds the display pass.
@@ -481,6 +515,7 @@ bool PipelinedComputeOpcode(PM4ItOpcode opcode) {
 struct ComputeReleaseMem {
     u32 packet[sizeof(PM4CmdReleaseMem) / sizeof(u32)];
     u32 pipe_id;
+    u32 main_routed; ///< tlg: TLG_ACB_MAIN_VQIDS: its queue runs on the main queue
     u64 seen_ns; ///< tlg (TLG_CHAIN_LOG): when the GPU command thread reached the packet
 };
 
@@ -507,7 +542,7 @@ void RunComputeReleaseMem(Vulkan::Rasterizer& rasterizer, const u8* data) {
         return !(env && *env == '0');
     }();
     const auto* release_mem = reinterpret_cast<const PM4CmdReleaseMem*>(task.packet);
-    Vulkan::g_fence_kind_compute = true;
+    Vulkan::g_fence_kind_compute = !task.main_routed;
     struct ResetKind { ~ResetKind() { Vulkan::g_fence_kind_compute = false; } } reset_kind;
     if (defer_compute && release_mem->data_sel.Value() != DataSelect::GdsMemStore &&
         rasterizer.DeferUnifiedFence([task] {
@@ -1121,6 +1156,7 @@ Liverpool::Task Liverpool::ProcessGraphics(std::span<const u32> dcb, std::span<c
 
                 switch (nop->data_block[0]) {
                 case PM4CmdNop::PayloadType::PatchedFlip: {
+                    tlg_flips_parsed.fetch_add(1, std::memory_order_release);
                     // There is no evidence that GPU CP drives flip events by parsing
                     // special NOP packets. For convenience lets assume that it does.
                     // tlg: after the writes before it (the buffer label: WriteData, which
@@ -1627,9 +1663,21 @@ Liverpool::Task Liverpool::ProcessGraphics(std::span<const u32> dcb, std::span<c
                 // there are no other submits to yield to we can sleep the thread
                 // instead and allow other tasks to run.
                 const u64* wait_addr = wait_reg_mem->Address<u64*>();
+                // tlg: a label wait already met (TLG_VO_EARLY_RELEASE resets labels when the next flip
+                // is prepared) neither drains the draw pipe nor sleeps.
+                if (vo_port->IsVoLabel(wait_addr) && wait_reg_mem->Test(regs.reg_array)) {
+                    break;
+                }
                 if (vo_port->IsVoLabel(wait_addr) &&
                     num_submits == mapped_queues[GfxQueueId].submits.size()) {
                     if (rasterizer) {
+                        static const bool drain_log = std::getenv("TLG_WAIT_DRAIN_LOG") != nullptr;
+                        if (drain_log && !rasterizer->DrawPipeIdle()) [[unlikely]] {
+                            static u64 vo_drains = 0;
+                            if (++vo_drains % 500 == 0) {
+                                std::printf("WaitRegMem VO-label drains so far: %llu\n", (unsigned long long)vo_drains);
+                            }
+                        }
                         rasterizer->DrainDrawPipe(static_cast<u32>(opcode));
                     }
                     vo_port->WaitVoLabel([&] { return wait_reg_mem->Test(regs.reg_array); });
@@ -1685,6 +1733,29 @@ Liverpool::Task Liverpool::ProcessGraphics(std::span<const u32> dcb, std::span<c
                                                                  : std::chrono::steady_clock::time_point{};
                 while (!wait_reg_mem->Test(regs.reg_array)) {
                     if (rasterizer && !rasterizer->DrawPipeIdle()) {
+                        // tlg: TLG_WAIT_DRAIN_LOG=1 (diagnostic): which waits drain the draw pipe.
+                        static const bool drain_log = [] {
+                            const char* env = std::getenv("TLG_WAIT_DRAIN_LOG");
+                            return env && *env == '1';
+                        }();
+                        if (drain_log) [[unlikely]] {
+                            static std::map<u64, u32> drained;
+                            static auto last = std::chrono::steady_clock::now();
+                            const u64 a = wait_reg_mem->mem_space.Value() == PM4CmdWaitRegMem::MemSpace::Memory
+                                              ? wait_reg_mem->Address<VAddr>() : u64(wait_reg_mem->poll_addr_lo_raw);
+                            ++drained[a];
+                            if (std::chrono::steady_clock::now() - last > std::chrono::seconds(5)) {
+                                last = std::chrono::steady_clock::now();
+                                std::printf("WaitRegMem drains (5 s):");
+                                for (const auto& [addr, n] : drained) {
+                                    std::printf(" [%#llx n %u ref %#x func %u vo %d]", (unsigned long long)addr, n,
+                                                wait_reg_mem->ref, u32(wait_reg_mem->function.Value()),
+                                                int(vo_port && vo_port->IsVoLabel(reinterpret_cast<const u64*>(addr))));
+                                }
+                                std::printf("\n");
+                                drained.clear();
+                            }
+                        }
                         rasterizer->DrainDrawPipe(static_cast<u32>(opcode));
                         continue;
                     }
@@ -1857,8 +1928,47 @@ static bool AcbFenceWaits() {
 /// last compute-queue dispatch (any queue: conservative), so the next dispatch starts a run that
 /// must see everything before it.
 static bool acb_sync_pending = true;
-static u32 AcbDispatchFlags() {
-    const u32 flags = 1u | (acb_sync_pending ? 2u : 0u);
+bool Liverpool::AcbMainVqid(u32 vqid) {
+    static const u64 mask = [] {
+        u64 m = 0;
+        if (const char* v = std::getenv("TLG_ACB_MAIN_VQIDS")) {
+            for (const char* p = v; *p;) {
+                char* end = nullptr;
+                const unsigned long n = std::strtoul(p, &end, 10);
+                if (end == p) break;
+                if (n < 64) m |= 1ull << n;
+                p = *end == ',' ? end + 1 : end;
+            }
+        }
+        return m;
+    }();
+    return vqid < 64 && (mask >> vqid & 1);
+}
+
+static u32 AcbDispatchFlags(u32 vqid) {
+    // tlg: TLG_ACB_VQID_STATS=1: dispatches per compute queue, every 5 s.
+    static const bool stats = [] {
+        const char* v = std::getenv("TLG_ACB_VQID_STATS");
+        return v && *v == '1';
+    }();
+    if (stats) [[unlikely]] {
+        static std::array<u64, 64> counts{};
+        static auto last = std::chrono::steady_clock::now();
+        ++counts[vqid & 63];
+        const auto now = std::chrono::steady_clock::now();
+        if (now - last > std::chrono::seconds(5)) {
+            last = now;
+            std::printf("ACB vqid dispatches (5 s):");
+            for (u32 i = 0; i < 64; ++i) {
+                if (counts[i]) std::printf(" %u=%llu", i, (unsigned long long)counts[i]);
+            }
+            std::printf("\n");
+            counts.fill(0);
+        }
+    }
+    const bool main = Liverpool::AcbMainVqid(vqid);
+    Liverpool::tlg_acb_vqid_main.store(main, std::memory_order_relaxed);
+    const u32 flags = (main ? 0u : 1u) | (acb_sync_pending ? 2u : 0u);
     acb_sync_pending = false;
     return flags;
 }
@@ -1888,9 +1998,24 @@ static void AcbPacket(const char* what) {
 }
 
 template <bool is_indirect>
-Liverpool::Task Liverpool::ProcessCompute(std::span<const u32> acb, u32 vqid) {
+Liverpool::Task Liverpool::ProcessCompute(std::span<const u32> acb, u32 vqid, u64 flips_before) {
     FIBER_ENTER(acb_task_name[vqid]);
     auto& queue = asc_queues[{vqid}];
+    // tlg: TLG_ACB_FRAME_SYNC (with two frames in flight): frame N's compute (particles) must not overtake frame
+    // N-1's graphics, which still draws the buffers it rewrites. Let the graphics queue parse the flips submitted
+    // before this submission (bounded: 5 ms); Rasterizer::AcbTarget then waits once per flip on the GPU.
+    static const bool by_recorder = [] {
+        const char* v = std::getenv("TLG_ACB_FRAME_SYNC");
+        return v && (*v == '2' || *v == '3');
+    }();
+    auto& flips_done = by_recorder ? tlg_flips_recorded : tlg_flips_parsed;
+    if (flips_before && flips_done.load(std::memory_order_acquire) < flips_before) {
+        const auto start = std::chrono::steady_clock::now();
+        while (flips_done.load(std::memory_order_acquire) < flips_before &&
+               std::chrono::steady_clock::now() - start < std::chrono::milliseconds(5)) {
+            YIELD_ASC(vqid);
+        }
+    }
 
     struct IndirectPatch {
         const PM4Header* header;
@@ -1905,6 +2030,7 @@ Liverpool::Task Liverpool::ProcessCompute(std::span<const u32> acb, u32 vqid) {
     // 9.3% on an RTX 4070); on RADV that time hides behind the drains.
     static const bool step_stats = EmulatorSettingsImpl::Flag("TLG_DCB_STATS", false);
     while (!acb.empty()) {
+        tlg_acb_vqid_main.store(AcbMainVqid(vqid), std::memory_order_relaxed);
         const u64 commands_start = step_stats ? Common::CpuCycles() : 0;
         ProcessCommands();
         if (step_stats && rasterizer) {
@@ -2130,7 +2256,7 @@ Liverpool::Task Liverpool::ProcessCompute(std::span<const u32> acb, u32 vqid) {
             if (auto it = std::ranges::find(indirect_patches, header, &IndirectPatch::header);
                 it != indirect_patches.end()) {
                 const auto size = sizeof(PM4CmdDispatchIndirect::GroupDimensions);
-                rasterizer->next_dispatch_flags = AcbDispatchFlags();
+                rasterizer->next_dispatch_flags = AcbDispatchFlags(vqid);
                 rasterizer->DispatchIndirect(it->indirect_addr, 0, size);
                 break;
             }
@@ -2150,7 +2276,7 @@ Liverpool::Task Liverpool::ProcessCompute(std::span<const u32> acb, u32 vqid) {
             rasterizer->ScopeMarker("asc[{}]:{}:DispatchDirect",
                                     fmt::make_format_args(vqid, cmd_address),
                                     [&] {
-                                        rasterizer->next_dispatch_flags = AcbDispatchFlags();
+                                        rasterizer->next_dispatch_flags = AcbDispatchFlags(vqid);
                                         rasterizer->DispatchDirect();
                                     });
             break;
@@ -2172,7 +2298,7 @@ Liverpool::Task Liverpool::ProcessCompute(std::span<const u32> acb, u32 vqid) {
             rasterizer->ScopeMarker("asc[{}]:{}:DispatchIndirect",
                                     fmt::make_format_args(vqid, cmd_address),
                                     [&] {
-                                        rasterizer->next_dispatch_flags = AcbDispatchFlags();
+                                        rasterizer->next_dispatch_flags = AcbDispatchFlags(vqid);
                                         rasterizer->DispatchIndirect(ib_address, 0, size);
                                     });
             break;
@@ -2247,7 +2373,15 @@ Liverpool::Task Liverpool::ProcessCompute(std::span<const u32> acb, u32 vqid) {
             break;
         }
         case PM4ItOpcode::ReleaseMem: {
-            acb_sync_pending = true;
+            // tlg: TLG_ACB_RELEASE_SYNC=0 (experiment): a RELEASE_MEM only signals when the work before it is done;
+            // on GCN the dispatches after it do not wait for it. Off: the next dispatch keeps the unordered run.
+            static const bool release_sync = [] {
+                const char* v = std::getenv("TLG_ACB_RELEASE_SYNC");
+                return !(v && *v == '0');
+            }();
+            if (release_sync) {
+                acb_sync_pending = true;
+            }
             AcbPacket(fmt::format("release_mem[data{},int{}]",
                                   u32(reinterpret_cast<const PM4CmdReleaseMem*>(header)->data_sel.Value()),
                                   u32(reinterpret_cast<const PM4CmdReleaseMem*>(header)->int_sel.Value())).c_str());
@@ -2255,6 +2389,7 @@ Liverpool::Task Liverpool::ProcessCompute(std::span<const u32> acb, u32 vqid) {
                 ComputeReleaseMem task;
                 std::memcpy(task.packet, header, sizeof(task.packet));
                 task.pipe_id = queue.pipe_id;
+                task.main_routed = Liverpool::AcbMainVqid(vqid);
                 task.seen_ns = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
                 rasterizer->RunInOrder(&RunComputeReleaseMem, &task, sizeof(task));
                 // tlg: its label is known to the waits in stream order (AcbFenceWaits).
@@ -2376,7 +2511,11 @@ void Liverpool::SubmitAsc(u32 gnm_vqid, std::span<const u32> acb) {
     auto& queue = mapped_queues[gnm_vqid];
 
     const auto vqid = gnm_vqid - 1;
-    const auto& task = ProcessCompute(acb, vqid);
+    static const bool frame_sync = [] {
+        const char* v = std::getenv("TLG_ACB_FRAME_SYNC");
+        return v && (*v == '1' || *v == '2' || *v == '3');
+    }();
+    const auto& task = ProcessCompute(acb, vqid, frame_sync ? tlg_flips_submitted.load(std::memory_order_acquire) : 0);
     // Counted before the command processor can see (and complete) the submission.
     asc_submits.fetch_add(1, std::memory_order_relaxed);
     {

@@ -10,6 +10,24 @@
  * found). Memory is read with process_vm_readv / ReadProcessMemory / mach_vm_read_overwrite, so a
  * bad frame pointer cannot fault. */
 #define _GNU_SOURCE
+#if defined(__aarch64__) /* native arm64: host registers (the guest's are in the lifted context) */
+#define x86_thread_state64_t arm_thread_state64_t
+#define x86_THREAD_STATE64 ARM_THREAD_STATE64
+#define x86_THREAD_STATE64_COUNT ARM_THREAD_STATE64_COUNT
+#define __rip __pc
+#define __rsp __sp
+#define __rbp __fp
+#define __rax __x[0]
+#define __rbx __x[19]
+#define __rcx __x[1]
+#define __rdx __x[2]
+#define __rsi __x[3]
+#define __rdi __x[4]
+#define __r12 __x[20]
+#define __r13 __x[21]
+#define __r14 __x[22]
+#define __r15 __x[23]
+#endif
 #include "runtime.h"
 #include "gpu/tlggpu.h"
 #include <stdarg.h>

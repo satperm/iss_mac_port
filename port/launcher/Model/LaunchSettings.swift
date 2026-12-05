@@ -26,7 +26,7 @@ enum FrameRateCap: String, CaseIterable, Identifiable {
 /// The game's render size as a percentage of 1080p (TLG_RENDER_SCALE, the eboot's native resolution
 /// patch): fewer pixels to shade on slower Macs; the picture is scaled up to the window.
 enum RenderScale: String, CaseIterable, Identifiable {
-    case full = "", p85 = "85", p75 = "75", p67 = "67", p50 = "50"
+    case full = "", p85 = "85", p75 = "75", p67 = "67", p50 = "50", p33 = "33", p25 = "25"
     var id: String { rawValue }
     var label: String { self == .full ? "100%" : "\(rawValue)%" }
 }

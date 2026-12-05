@@ -115,6 +115,15 @@ final class LauncherModel: ObservableObject {
             try fm.createDirectory(at: user, withIntermediateDirectories: true)
             try? fm.removeItem(at: savedata)
             try fm.copyItem(at: save, to: savedata)
+            // The save is the EU version's (CUSA00004); the USA version (CUSA00223, the same 1.07 eboot)
+            // looks for its own folder: give each title ID the save the other has.
+            let slot = savedata.appendingPathComponent("1")
+            for (from, to) in [("CUSA00004", "CUSA00223"), ("CUSA00223", "CUSA00004")] {
+                let src = slot.appendingPathComponent(from), dst = slot.appendingPathComponent(to)
+                if fm.fileExists(atPath: src.path), !fm.fileExists(atPath: dst.path) {
+                    try fm.copyItem(at: src, to: dst)
+                }
+            }
             let cache = user.appendingPathComponent("cache")
             let shared = (env["TLG_USER_DIR"].map { URL(fileURLWithPath: $0) }
                           ?? layout.data.appendingPathComponent("user")).appendingPathComponent("cache")
@@ -139,11 +148,30 @@ final class LauncherModel: ObservableObject {
         for (k, v) in extra { environment[k] = v }
         play(extra: environment)
         guard running else { benchmarking = false; detailedPhase = nil; return false }
-        let timer = DispatchWorkItem { [weak self] in self?.stop() }
-        benchmarkTimer = timer
-        DispatchQueue.main.asyncAfter(deadline: .now() + duration, execute: timer)
+        armBenchmarkTimer(after: duration, duration: duration)
         return true
     }
+
+    /// Stops the benchmark game after `delay`, unless the native game is still being built then (the first start
+    /// of a new version builds before the game runs): then it checks again every 10 s and gives the game the full
+    /// `duration` once the build is over (test 9 stopped the build after 90 s).
+    private func armBenchmarkTimer(after delay: TimeInterval, duration: TimeInterval) {
+        let timer = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            if NativeStatus.buildingNow() {
+                self.armBenchmarkTimer(after: 10, duration: duration)
+                self.benchmarkWaitedForBuild = true
+            } else if self.benchmarkWaitedForBuild {
+                self.benchmarkWaitedForBuild = false
+                self.armBenchmarkTimer(after: duration, duration: duration)
+            } else {
+                _ = self.stop()
+            }
+        }
+        benchmarkTimer = timer
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: timer)
+    }
+    private var benchmarkWaitedForBuild = false
 
     // MARK: Detailed benchmark (Model/DetailedBenchmark.swift)
 
@@ -167,7 +195,7 @@ final class LauncherModel: ObservableObject {
 
     private func finishDetailedPhase() {
         benchmarkTimer?.cancel()
-        benchmarkTimer = nil
+        benchmarkTimer = nil; benchmarkWaitedForBuild = false
         let text = sessionLog.flatMap { try? String(contentsOf: $0, encoding: .utf8) } ?? ""
         if detailedPhase == 1 {
             guard let full = DetailedBenchmark.phase(log: text, measured: DetailedBenchmark.phase1Measured,
@@ -209,7 +237,7 @@ final class LauncherModel: ObservableObject {
                                                 power: PowerState.current(),
                                                 lowPowerMode: ProcessInfo.processInfo.isLowPowerModeEnabled)
         let report = DetailedBenchmark.Report(full: full, half: half, cap: detailedCap, machine: machine,
-                                              settings: ["ISS for Mac \(appVersion)"] + settings.summary, date: Date())
+                                              settings: ["ISS for Mac \(appVersion)"] + NativeStatus.summary(settings.summary), date: Date())
         benchmarkIssue = report.issueURL
         let stamp = ISO8601DateFormatter().string(from: report.date).replacingOccurrences(of: ":", with: "-")
         let folder = logsFolder.appendingPathComponent("Benchmarks/detailed-\(stamp)")
@@ -222,7 +250,7 @@ final class LauncherModel: ObservableObject {
     private func finishBenchmark() {
         if detailedPhase != nil { finishDetailedPhase(); return }
         benchmarkTimer?.cancel()
-        benchmarkTimer = nil
+        benchmarkTimer = nil; benchmarkWaitedForBuild = false
         benchmarking = false
         guard let url = sessionLog, let text = try? String(contentsOf: url, encoding: .utf8),
               let result = Benchmark.result(log: text) else {
@@ -231,7 +259,7 @@ final class LauncherModel: ObservableObject {
         }
         let system = SystemInfo.current(appVersion: appVersion)
         let report = Benchmark.report(result, system: system,
-                                      settings: ["ISS for Mac \(appVersion)"] + settings.summary)
+                                      settings: ["ISS for Mac \(appVersion)"] + NativeStatus.summary(settings.summary))
         benchmarkIssue = Benchmark.issueURL(result, system: system, report: report)
         let folder = logsFolder.appendingPathComponent("Benchmarks")
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -278,7 +306,7 @@ final class LauncherModel: ObservableObject {
         do {
             let log = try SessionLogWriter(folder: logsFolder, appVersion: appVersion)
             log.note("ISS for Mac \(appVersion) on \(SystemInfo.current(appVersion: appVersion).line); "
-                     + "\(settings.summary.joined(separator: ", ")); game folder \(settings.gameDir?.path ?? "?")")
+                     + "\(NativeStatus.summary(settings.summary).joined(separator: ", ")); game folder \(settings.gameDir?.path ?? "?")")
             gameProcess = try GameRunner.start(plan, log: log) { [weak self] status in self?.finished(status) }
             sessionLog = log.text
             sessionStart = log.start
@@ -329,7 +357,7 @@ final class LauncherModel: ObservableObject {
         } else {
             let log = (try? String(contentsOf: logURL, encoding: .utf8)) ?? ""
             let (logName, system, summary, ended) = (logURL.lastPathComponent, SystemInfo.current(appVersion: appVersion),
-                                                     settings.summary, Date())
+                                                     NativeStatus.summary(settings.summary), Date())
             let started = sessionStart
             let makeReport: @Sendable ([NativeCrash]) -> CrashReport = { natives in
                 CrashReport(status: status, log: log, logName: logName, system: system, settings: summary,

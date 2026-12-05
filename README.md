@@ -3,15 +3,18 @@
 Play your own copy of the PS4 game ISS (CUSA00223 / CUSA00004, update 1.07) on an Apple Silicon
 Mac. This repository contains **no game code or data**: it loads the player's own decrypted copy
 and runs it with a PS4 runtime (`port/src`) and a Vulkan renderer (`port/gpu`, derived from
-shadPS4) on Metal through MoltenVK. The game's x86-64 code runs under Rosetta 2.
+shadPS4) on Metal through MoltenVK. Since 0.3.0 the game's x86-64 code is translated to native Apple
+Silicon code **on your Mac, from your own game files**, on the first start (see [Native build](#native-build));
+Rosetta 2 remains the fallback.
 
 It is a macOS fork of [iss_pc](https://github.com/HayatoG/iss_pc), the native PC port.
 
-> **Status: first test version, work in progress.** The story can be played from the start with
-> GPU particles (smoke, rain, sparks). Tested on one Mac (M3 Max, 36 GB) as far as the first missions
-> in Seattle. On that Mac expect about 99 FPS on the opening bridge, about 76 in the heaviest
-> fire-and-smoke scene (the launcher's Benchmark) and 25-30 in busy streets. See
-> [Expected performance](#expected-performance) and [Known issues](#known-issues).
+> **Status: 0.3.0, the native build; work in progress.** The story can be played from the start with
+> GPU particles (smoke, rain, sparks). The native build is tested on an M3 Max 36 GB, an M5 Pro 24 GB
+> (1080p at the 120 Hz cap, 1440p about 87 FPS, 4K about 47 in the heaviest fire-and-smoke scene) and
+> an M1 Air 8 GB (30 FPS at render scale 33-50%, short sessions only). See
+> [Recommended settings by Mac](#recommended-settings-by-mac), [Expected performance](#expected-performance)
+> and [Known issues](#known-issues).
 
 ## Contents
 
@@ -98,6 +101,14 @@ Open **ISS.app** (in the repository folder; you can drag it to the Dock). The fi
 
 1. Under **Game folder**, click **Choose…** and select your game folder.
 2. Pick the **Text** and **Voices** languages, then **Play**.
+
+### Native build
+
+On the first start of a new version the launcher translates the game's code to native Apple Silicon code,
+on your Mac and from your own game files (the app ships the translator and LLVM, no game code; Xcode is not
+needed). It shows the progress and the time left: about 2-3 minutes on a Pro or Max chip, 7-8 minutes on an
+M1 Air. The result (about 80 MB) is kept in `~/Library/Caches/ISS-Native`; later starts go straight to the
+game. If the build fails, the game starts under Rosetta as before.
 
 The first start prepares the shaders once: about a minute with no window while it lists them from
 your game files, then up to about two minutes on a "Compiling shaders" screen (measured on an M3 Max).
@@ -207,6 +218,32 @@ Each value is the median of a 60-90 s run after loading (uncapped).
 At 1080p an M3 Max is limited by the processor (the thread that records the draws), at 4K by the graphics
 chip. Players' benchmarks so far: M1 Max 64 GB (0.1.17, quality Lowest, render scale 50% with MetalFX, cap 30):
 30 FPS; M5 24 GB (0.1.19, render scale 100% with MetalFX, display cap): 59 FPS at a 60 Hz cap.
+
+### Recommended settings by Mac
+
+From the launcher's Detailed benchmark (truck crash, standing) with the native build 0.3.0 test 8,
+one setting changed at a time (issues [#188-#199](https://github.com/satperm/iss_mac_port/issues?q=label%3Abenchmark)).
+
+**MacBook Air M1, 8 GB** (the minimum; playable only at low resolution, short sessions):
+
+| Setting | Value |
+|---|---|
+| Quality | Lowest |
+| Shadow detail | Lowest |
+| FPS cap | 30 |
+| Output | 1080p |
+| Render scale | **33%** (50% also holds 30 FPS but leaves the GPU 86% busy, no headroom for heavier scenes) |
+| Upscaler | **Off** (MetalFX costs more than it saves on an M1) |
+
+Render scale on the M1 Air: 33% and 50% → 30 FPS (cap), 67% → 22, 75% → 14.5, 85% → 14, 100% → 12.5.
+The game uses about 6 GB of the 8 GB: macOS reports memory pressure and swaps 1.5-2 GB, and the fanless
+Air warms up after 15-20 minutes, so long sessions get slower. Close other apps (browsers especially) first.
+
+**MacBook Pro M5 Pro, 24 GB** (quality Original, shadows Full, display cap 120 Hz): 1080p → 120 FPS (cap,
+GPU 88% busy), 1440p → 87, 4K → 47.
+
+**MetalFX only helps with a render scale below 100%.** At 100% it renders the full frame and then adds
+its own pass (M5 Pro, 4K: 47 FPS without, 39 with). For 4K on a Pro chip try 50-67% with MetalFX.
 
 **Long sessions on a MacBook Pro: set Energy Mode to High Power.** In the default Automatic mode
 macOS lowers the CPU clocks after about 3-4 minutes of play, and the frame rate settles 15-20%

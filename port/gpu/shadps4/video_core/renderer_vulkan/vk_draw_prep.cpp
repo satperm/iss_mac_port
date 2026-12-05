@@ -392,13 +392,29 @@ void DrawPreparation::WorkerLoop(std::stop_token stop, u32 index) {
     FlatArena arena;
     std::vector<std::shared_ptr<Submission>> path;
 
-    // The nearest scanned buffer the GPU thread has not reached and no worker has claimed.
+    // tlg: TLG_PREP_STRIPES=N (default 4, 1: one worker per buffer as before): up to N workers take
+    // the same buffer, each preparing every Nth group of 16 draws (all replay its registers). One
+    // worker per buffer prepared at about the GPU thread's own pace: when the GPU thread started on a
+    // buffer together with its worker, ~21% of the draws were not ready yet and the GPU thread worked
+    // them out itself (17% of its time), while the workers idled 91% of theirs.
+    static const u32 stripes = [] {
+        const char* env = std::getenv("TLG_PREP_STRIPES");
+        const long n = env && *env ? std::strtol(env, nullptr, 10) : 4;
+        return static_cast<u32>(std::clamp<long>(n, 1, 16));
+    }();
+    static const u32 StripeDraws = [] { // TLG_PREP_STRIPE_DRAWS: draws a group (default 16)
+        const char* env = std::getenv("TLG_PREP_STRIPE_DRAWS");
+        const long n = env && *env ? std::strtol(env, nullptr, 10) : 16;
+        return static_cast<u32>(std::clamp<long>(n, 1, 256));
+    }();
+    u32 stripe = 0;
+    // The nearest scanned buffer the GPU thread has not reached and not all stripes are claimed.
     const auto claimable = [&]() -> std::shared_ptr<Submission> {
         const u64 gpu = gpu_seq.load(std::memory_order_acquire);
         for (const auto& submission : submissions) {
             if (submission->seq >= gpu && submission->seq >= tail_seq &&
                 submission->scanned.load(std::memory_order_acquire) &&
-                !submission->claimed.load(std::memory_order_relaxed)) {
+                submission->claimed.load(std::memory_order_relaxed) < stripes) {
                 return submission;
             }
         }
@@ -417,7 +433,7 @@ void DrawPreparation::WorkerLoop(std::stop_token stop, u32 index) {
             if (stop.stop_requested() || !target) {
                 return;
             }
-            target->claimed.store(true, std::memory_order_relaxed);
+            stripe = target->claimed.fetch_add(1, std::memory_order_relaxed);
             // Buffers between this worker's state and the target: their deltas. A position
             // already collected (or past the target) restarts from the queue's tail state.
             if (position == NoPosition || position < tail_seq || position > target->seq) {
@@ -443,7 +459,7 @@ void DrawPreparation::WorkerLoop(std::stop_token stop, u32 index) {
                 return;
             }
             // Past the GPU thread the draws are no longer worth preparing.
-            if (ordinal < target->num_draws &&
+            if (ordinal < target->num_draws && (ordinal / StripeDraws) % stripes == stripe &&
                 target->seq >= gpu_seq.load(std::memory_order_acquire)) {
                 auto& draw = target->draws[ordinal];
                 prep_worker.stages.clear();
@@ -479,7 +495,12 @@ void DrawPreparation::WorkerLoop(std::stop_token stop, u32 index) {
             ++ordinal;
         });
         // The arena's chunks live as long as the submission.
-        target->flat_chunks = std::move(arena.chunks);
+        {
+            std::scoped_lock chunks_lock{target->flat_mutex};
+            for (auto& chunk : arena.chunks) {
+                target->flat_chunks.push_back(std::move(chunk));
+            }
+        }
         position = target->seq + 1;
     }
 }

@@ -152,6 +152,9 @@ TLG_PARTICLES=${TLG_PARTICLES:-shared}
 case $TLG_PARTICLES in
     shared)
         export TLG_UNIFIED_MEMORY=${TLG_UNIFIED_MEMORY:-1}
+        # Macs with 8 GB: Metal buffers are at most 4 GiB, so the zero-copy range is the game's GPU memory from
+        # +1 GiB to its end (per-frame heap at 0x7048000000 and the large buffers up to +4.1 GiB); the first GiB goes through arenas.
+        (( $(sysctl -n hw.memsize) <= 8 * 1073741824 )) && export TLG_UNIFIED_RANGE=${TLG_UNIFIED_RANGE:-0x7040000000:0xfbff0000}
         # The late particle read is what lets the game see its GPU particles (smoke, rain,
         # sparks). It lost the device in the burning building before 2026-10-31; with that day's
         # fixes: no hang in 240 s there, smoke/rain/neon back, bridge clean.
@@ -186,5 +189,63 @@ export SDL_NO_SIGNAL_HANDLERS=${SDL_NO_SIGNAL_HANDLERS:-1}
 if [[ ${TLG_PRECOMPILE:-1} != 0 && -z ${TLG_PRECOMPILE_JOBS:-} ]]; then
     jobs=${TLG_USER_DIR:-$data/user}/cache/shader-jobs.bin
     "$PYTHON" scripts/macos/prepare_shader_jobs.py "$game" "$jobs" && export TLG_PRECOMPILE_JOBS=$jobs
+fi
+# Experimental native Apple Silicon build (native/README.md; ISS_NATIVE=0: always Rosetta). The game's code is
+# translated and compiled on this Mac from the player's own files, once, at the first start; then the game runs
+# native. A failed build falls back to Rosetta. Cache: ~/Library/Caches/ISS-Native/<image + kit hash>.
+native_host=${ISS_NATIVE_HOST:-out/native/iss-native}
+[[ -z ${ISS_NATIVE_HOST:-} && -x ../../MacOS/iss-native ]] && native_host=../../MacOS/iss-native   # inside ISS.app
+native_kit=${ISS_NATIVE_KIT:-out/native-kit}
+native_default=1
+if [[ ${ISS_NATIVE:-$native_default} != 0 && $(uname -m) == arm64 && -x $native_host && -f $native_kit/build_from_game.sh ]]; then
+    native_key=$( { shasum -a 256 "$out/boot-linked.bin" | cut -d' ' -f1
+                    cat "$native_kit"/bin/* "$native_kit"/tables/* "$native_kit/build_from_game.sh" "$native_host" | shasum -a 256; } |
+                  shasum -a 256 | cut -c1-16)
+    native_cache=$HOME/Library/Caches/ISS-Native/$native_key; mkdir -p "$native_cache"
+    if [[ -f $native_cache/liblifted.dylib ]]; then
+        echo "Native: running the native build ($native_cache)"
+        export ISS_LIFTED=$native_cache/liblifted.dylib; unset TLG_GPU_PROCESS   # one native process
+        export MVK_CONFIG_USE_METAL_ARGUMENT_BUFFERS=0 MVK_CONFIG_MAX_ACTIVE_METAL_COMMAND_BUFFERS_PER_QUEUE=512
+        export MVK_CONFIG_PREFILL_METAL_COMMAND_BUFFERS=2 MVK_CONFIG_SYNCHRONOUS_QUEUE_SUBMITS=0 MVK_CONFIG_LIVE_CHECK_ALL_RESOURCES=1
+        export MVK_CONFIG_VK_SEMAPHORE_SUPPORT_STYLE=${MVK_CONFIG_VK_SEMAPHORE_SUPPORT_STYLE:-0} MVK_TLG_CONCURRENT_DISPATCH=1
+        export TLG_ACB_QUEUE=${ISS_NATIVE_ACB_QUEUE:-0} TLG_FRAMES_COPY=${TLG_FRAMES_COPY:-0} TLG_PARTICLES_HALF_PAIR=${TLG_PARTICLES_HALF_PAIR:-1}
+        export TLG_ACB_FRAME_SYNC=${TLG_ACB_FRAME_SYNC:-1} TLG_PARTICLE_JOIN=${TLG_PARTICLE_JOIN:-1}
+        # The game's GPU memory shared with the GPU in one Vulkan buffer (5.3 GB); Macs with 8 GB allocate at most 4 GiB
+        # in one piece: there from +1 GiB to the end (the large buffers reach +4.1 GiB), the first GiB through arenas.
+        unified_range=0x8800000000:0x13bff0000
+        (( $(sysctl -n hw.memsize) <= 8 * 1073741824 )) && unified_range=0x8840000000:0xfbff0000
+        export TLG_UNIFIED_MEMORY=${ISS_NATIVE_UNIFIED:-1} TLG_UNIFIED_RANGE=${ISS_NATIVE_UNIFIED_RANGE:-$unified_range}
+        export TLG_GUEST_GPU_BASE=0x8800000000
+        exec "$native_host" "$out/boot-linked.bin" --app0 "$game" --user "${TLG_USER_DIR:-$data/user}" \
+            --content-profile "$out/content.bin"
+    fi
+    # First start: build in the foreground (the launcher shows the progress); the game starts native when it is
+    # done, or under Rosetta if the build failed (then once per new app/game version).
+    if ! grep -q FAILED "$native_cache/build.log" 2>/dev/null; then
+        perf=$(sysctl -n hw.perflevel0.physicalcpu 2>/dev/null || echo 4); jobs=$perf
+        mem_gb=$(( $(sysctl -n hw.memsize) / 1073741824 )); (( mem_gb <= 16 && jobs > 4 )) && jobs=4; (( mem_gb <= 8 )) && jobs=2
+        echo "Native: first start: building the native game for this Mac ($jobs jobs, a few minutes, once)"
+        # A build left running by an older launcher (it stopped this script, not the build) would compete: end it.
+        [[ -f $native_cache/build.pid ]] && kill -TERM -- "-$(cat "$native_cache/build.pid")" 2>/dev/null
+        # A new log (its creation date is the launcher's start time for "time left"); the build in its own process
+        # group (set -m), ended with this script when the launcher stops the game (benchmark timer, Stop, quit).
+        rm -f "$native_cache/build.log"
+        set -m
+        env HOST="$PWD/$native_host" NATIVE="$PWD/$native_kit" \
+            bash "$native_kit/build_from_game.sh" "$out/boot-linked.bin" "$native_cache/work" "$jobs" > "$native_cache/build.log" 2>&1 &
+        build_pid=$!
+        set +m
+        echo "$build_pid" > "$native_cache/build.pid"
+        trap 'kill -TERM -- "-$build_pid" 2>/dev/null; rm -f "$native_cache/build.pid"; exit 143' TERM INT HUP
+        wait "$build_pid"; build_status=$?
+        trap - TERM INT HUP; rm -f "$native_cache/build.pid"
+        if (( build_status == 0 )) && mv -f "$native_cache/work/liblifted.dylib" "$native_cache/liblifted.dylib"; then
+            rm -rf "${native_cache:?}/work"
+            echo "Native: build done"
+            exec /bin/bash "$0" "$@"   # start again: now the native build runs
+        fi
+        echo "FAILED" >> "$native_cache/build.log"
+        echo "Native: the native build failed ($native_cache/build.log): starting under Rosetta"
+    fi
 fi
 exec "$probe" "${probe_args[@]}"

@@ -166,13 +166,24 @@ BufferCache::BufferCache(const Vulkan::Instance& instance_, Vulkan::Scheduler& s
     // With zero-copy over the game's direct memory (TLG_UNIFIED_MEMORY, unified_memory.h) the GPU
     // reads the guest's own pages there: no arena (5 GiB) for it. Requests outside get theirs
     // on demand (GetArena).
-    if (Unified::Enabled() && Unified::GetRange().base <= 0x7000000000 &&
-        Unified::GetRange().base + Unified::GetRange().size >= 0x7000000000 + guest_arena_size - (u64{1} << 20)) {
+    // TLG_GUEST_GPU_BASE: the guest range start (runtime_memory.c USER_MIN); 0x8800000000 in the
+    // native arm64 build (static recompilation), 0x7000000000 otherwise.
+    const u64 guest_base = [] {
+        const char* env = std::getenv("TLG_GUEST_GPU_BASE");
+        return env ? std::strtoull(env, nullptr, 0) : u64{0x7000000000};
+    }();
+    if (Unified::Enabled() && Unified::GetRange().base <= guest_base &&
+        Unified::GetRange().base + Unified::GetRange().size >= guest_base + guest_arena_size - (u64{1} << 20)) {
         std::printf("GPU: no guest arena (zero-copy over %#llx+%llu MiB)\n",
                     (unsigned long long)Unified::GetRange().base,
                     (unsigned long long)(Unified::GetRange().size >> 20));
+    } else if (Common::AlignUp(guest_arena_size, arena_page_size) <= (max_arena_pages << arena_page_bits)) {
+        MakeMacArena(guest_base, Common::AlignUp(guest_arena_size, arena_page_size), "Guest Arena");
     } else {
-        MakeMacArena(0x7000000000, Common::AlignUp(guest_arena_size, arena_page_size), "Guest Arena");
+        // tlg: Macs with 8 GB (Metal buffers <= 4 GiB): no arena can hold the game's GPU memory; arenas are made
+        // on demand and merged when a binding joins them (GetArena), so a capped one never blocks a merge.
+        std::printf("GPU: no guest arena (%llu MiB over the driver's buffer limit): arenas on demand\n",
+                    (unsigned long long)(guest_arena_size >> 20));
     }
 #endif
 }
@@ -1219,14 +1230,73 @@ const Buffer* BufferCache::GetArena(u64 first_block, u64 last_block) {
         return arena;
     }
 #ifdef __APPLE__
-    // Pages no arena covers yet get one of their own; a request joining an arena with more
-    // pages would need its contents moved (no sparse binding to rebind them): not needed so far.
-    for (u64 page = first_page; page <= last_page; ++page) {
-        ASSERT_MSG(!address_space[page], "GPU buffer {:#x}..{:#x} crosses the end of a macOS arena",
-                   first_block << block_shift, ((last_block + 1) << block_shift) - 1);
+    // Pages no arena covers yet get one of their own. tlg: a request that joins arenas (Macs with
+    // 8 GB: Metal buffers <= 4 GiB, so no single guest arena; a 2.4 GB binding crossed several
+    // 512 MiB ones on an M1 Air) gets one new arena over the request and every arena it touches,
+    // within the driver's limit: the old arenas' contents are copied in on the GPU and waited for
+    // (rare), the pages point at the new one, and the old ones stay alive for commands already
+    // recorded with them.
+    {
+        u64 lo = first_page, hi = last_page;
+        std::vector<const Buffer*> old_arenas;
+        for (u64 page = first_page; page <= last_page; ++page) {
+            if (const Buffer* arena = address_space[page];
+                arena && std::find(old_arenas.begin(), old_arenas.end(), arena) == old_arenas.end()) {
+                old_arenas.push_back(arena);
+                lo = std::min<u64>(lo, arena->cpu_addr >> arena_page_bits);
+                hi = std::max<u64>(hi, ((arena->cpu_addr + arena->size_bytes) >> arena_page_bits) - 1);
+            }
+        }
+        if (old_arenas.empty()) {
+            return MakeMacArena(first_page << arena_page_bits,
+                                (last_page - first_page + 1) << arena_page_bits, "Buffer Arena");
+        }
+        // Arenas inside lo..hi that the request does not touch move along too.
+        for (u64 page = lo; page <= hi; ++page) {
+            if (const Buffer* arena = address_space[page];
+                arena && std::find(old_arenas.begin(), old_arenas.end(), arena) == old_arenas.end()) {
+                old_arenas.push_back(arena);
+                hi = std::max<u64>(hi, ((arena->cpu_addr + arena->size_bytes) >> arena_page_bits) - 1);
+            }
+        }
+        const u64 num_pages = hi - lo + 1;
+        ASSERT_MSG(num_pages <= max_arena_pages,
+                   "GPU buffer {:#x}..{:#x} joins macOS arenas beyond the driver's buffer limit ({} pages)",
+                   first_block << block_shift, ((last_block + 1) << block_shift) - 1, num_pages);
+        std::printf("GPU: merging %zu arena(s) into one of %llu MiB at %#llx (request %#llx..%#llx)\n",
+                    old_arenas.size(), static_cast<unsigned long long>((num_pages << arena_page_bits) >> 20),
+                    static_cast<unsigned long long>(lo << arena_page_bits),
+                    static_cast<unsigned long long>(first_block << block_shift),
+                    static_cast<unsigned long long>(((last_block + 1) << block_shift) - 1));
+        for (u64 page = lo; page <= hi; ++page) {
+            address_space[page] = nullptr;
+        }
+        const Buffer* merged = MakeMacArena(lo << arena_page_bits, num_pages << arena_page_bits, "Merged Arena");
+        scheduler.EndRendering();
+        for (const Buffer* old : old_arenas) {
+            scheduler.Record([src = old->Handle(), dst = merged->Handle(),
+                              dst_offset = old->cpu_addr - merged->cpu_addr,
+                              size = old->size_bytes](vk::CommandBuffer cmdbuf) {
+                const vk::MemoryBarrier2 before{
+                    .srcStageMask = vk::PipelineStageFlagBits2::eAllCommands,
+                    .srcAccessMask = vk::AccessFlagBits2::eMemoryWrite,
+                    .dstStageMask = vk::PipelineStageFlagBits2::eTransfer,
+                    .dstAccessMask = vk::AccessFlagBits2::eTransferRead | vk::AccessFlagBits2::eTransferWrite,
+                };
+                cmdbuf.pipelineBarrier2(vk::DependencyInfo{.memoryBarrierCount = 1, .pMemoryBarriers = &before});
+                cmdbuf.copyBuffer(src, dst, vk::BufferCopy{.srcOffset = 0, .dstOffset = dst_offset, .size = size});
+                const vk::MemoryBarrier2 after{
+                    .srcStageMask = vk::PipelineStageFlagBits2::eTransfer,
+                    .srcAccessMask = vk::AccessFlagBits2::eTransferWrite,
+                    .dstStageMask = vk::PipelineStageFlagBits2::eAllCommands,
+                    .dstAccessMask = vk::AccessFlagBits2::eMemoryRead | vk::AccessFlagBits2::eMemoryWrite,
+                };
+                cmdbuf.pipelineBarrier2(vk::DependencyInfo{.memoryBarrierCount = 1, .pMemoryBarriers = &after});
+            });
+        }
+        scheduler.Finish(); // direct readbacks read the merged arena's memory right away
+        return merged;
     }
-    return MakeMacArena(first_page << arena_page_bits, (last_page - first_page + 1) << arena_page_bits,
-                        "Buffer Arena");
 #endif
     // tlg: the pages the new arena covers: the request plus every arena it touches (an arena may
     // join several pages, up to the driver's buffer limit).

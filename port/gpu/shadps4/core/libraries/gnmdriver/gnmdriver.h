@@ -33,6 +33,8 @@ int PS4_SYSV_ABI sceGnmDebuggerWriteSqIndirectRegister();
 int PS4_SYSV_ABI sceGnmDebugHardwareStatus();
 s32 PS4_SYSV_ABI sceGnmDeleteEqEvent(OrbisKernelEqueue eq, u64 id);
 int PS4_SYSV_ABI sceGnmDestroyWorkloadStream();
+// tlg: native process, TLG_NATIVE_ASYNC_SUBMIT=1: wait until queued submissions reached Liverpool.
+void GnmDriverDrainAsyncSubmits();
 void PS4_SYSV_ABI sceGnmDingDong(u32 gnm_vqid, u32 next_offs_dw);
 void PS4_SYSV_ABI sceGnmDingDongForWorkload(u32 gnm_vqid, u32 next_offs_dw, u64 workload_id);
 int PS4_SYSV_ABI sceGnmDisableMipStatsReport();
