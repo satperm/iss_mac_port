@@ -227,7 +227,7 @@ if [[ ${ISS_NATIVE:-$native_default} != 0 && $(uname -m) == arm64 && -x $native_
         export TLG_UNIFIED_MEMORY=${ISS_NATIVE_UNIFIED:-1} TLG_UNIFIED_RANGE=${ISS_NATIVE_UNIFIED_RANGE:-$unified_range}
         export TLG_GUEST_GPU_BASE=0x8800000000
         exec "$native_host" "$out/boot-linked.bin" --app0 "$game" --user "${TLG_USER_DIR:-$data/user}" \
-            --content-profile "$out/content.bin"
+            --content-profile "$out/content.bin" --timeout "${TLG_TIMEOUT:-0}"
     fi
     # First start: build in the foreground (the launcher shows the progress); the game starts native when it is
     # done, or under Rosetta if the build failed (then once per new app/game version).

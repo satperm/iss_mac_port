@@ -13,7 +13,7 @@ set -uo pipefail
 cd -- "$(dirname -- "$0")/../.."
 scene=$1 label=$2 secs=$3; shift 3
 [[ -n ${TLG_GAME_DIR:-} ]] || { echo "Set TLG_GAME_DIR." >&2; exit 2; }
-app=$PWD/../ISS.app
+app=${ISS_APP:-$PWD/../ISS.app}   # ISS_APP: another bundle (a packaged release app)
 [[ -d $app ]] || { echo "No $app (scripts/macos/make_app.sh)." >&2; exit 2; }
 bash scripts/macos/wait_game.sh 300 || exit 1
 case $scene in
@@ -44,9 +44,11 @@ logs=$HOME/Library/Logs/ISS
 before=$(ls -t "$logs"/game-*.log 2>/dev/null | head -1)
 open -n "${env_args[@]}" "$app"
 # Wait (bounded) for the game to start, then for it to end.
-for _ in $(seq 1 120); do pgrep -x tlg-probe >/dev/null && break; /bin/sleep 1; done
+# (a first start of the native build compiles the game's code before it starts: up to ~10 minutes)
+game_up() { pgrep -x tlg-probe >/dev/null || pgrep -x iss-native >/dev/null; }
+for _ in $(seq 1 600); do game_up && break; /bin/sleep 1; done
 [[ -x $pstate ]] && { "$pstate" $((secs + 20)) > "$plog" 2>&1 & disown; }
-end=$(( $(date +%s) + secs + 240 ))
+end=$(( $(date +%s) + secs + 240 ))   # from the game start
 # The game is over when the launcher logs it, or when gameplay was reached and tlg-probe is gone:
 # tlg-probe also runs for a moment (CPU check) before a cold cache's shader listing, so its absence
 # alone made this script quit the launcher there, which ended the game with status 15 (2026-11-26).
@@ -54,11 +56,11 @@ while (( $(date +%s) < end )); do
     cur=$(ls -t "$logs"/game-*.log 2>/dev/null | head -1)
     if [[ -n $cur && $cur != "$before" ]]; then
         grep -aq 'launcher: the game stopped' "$cur" && break
-        grep -aq 'Frame stats' "$cur" && ! pgrep -x tlg-probe >/dev/null && break
+        grep -aq 'Frame stats' "$cur" && ! game_up && break
     fi
     /bin/sleep 2
 done
-pgrep -x tlg-probe >/dev/null && echo "WARNING: the game is still running after the run"
+game_up && echo "WARNING: the game is still running after the run"
 /bin/sleep 3
 osascript -e 'tell application id "io.github.satperm.iss-mac-port" to quit' >/dev/null 2>&1 || true
 # A run that ended with a status (TLG_TIMEOUT: 142) leaves the launcher's "the game stopped" dialog

@@ -50,6 +50,14 @@ static int sfo_value(const char *path, const char *key, char *text, size_t text_
 int native_gpu_enabled;
 static void guest_exit(void) { puts("Native: process finalizer callback reached"); }
 
+/* --timeout <s> (run_macos.sh passes TLG_TIMEOUT; unattended runs): end the process after s seconds, as probe.c's
+ * watchdog does (exit status 142), from a thread of its own (no signals to guest threads). */
+static void *timeout_thread(void *arg) {
+    sleep((unsigned)(uintptr_t)arg);
+    puts("STOP: timeout (--timeout)"); fflush(stdout);
+    _exit(142);
+}
+
 static int main_argc; static char **main_argv;
 static int game_main(int argc, char **argv) {
     if (argc < 2) { fprintf(stderr, "usage: %s boot-linked.bin --app0 dir [--user dir] [--content-profile f]\n", argv[0]); return 2; }
@@ -59,6 +67,11 @@ static int game_main(int argc, char **argv) {
         if (!strcmp(argv[i], "--app0") && i + 1 < argc) app0 = argv[++i];
         else if (!strcmp(argv[i], "--user") && i + 1 < argc) user = argv[++i];
         else if (!strcmp(argv[i], "--content-profile") && i + 1 < argc) content = argv[++i];
+        else if (!strcmp(argv[i], "--timeout") && i + 1 < argc) {
+            const unsigned long seconds = strtoul(argv[++i], NULL, 10);
+            pthread_t t;
+            if (seconds && !pthread_create(&t, NULL, timeout_thread, (void *)(uintptr_t)seconds)) pthread_detach(t);
+        }
     }
     native_install_fault_handler();
     tlggpu_register_kernel();
