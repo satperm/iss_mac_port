@@ -5,13 +5,15 @@ import Foundation
 
 enum NativeStatus: Equatable {
     case ready
-    case building(percent: Int?)
+    case building(percent: Int?, minutesLeft: Int? = nil)
     case failed
 
     var text: String {
         switch self {
         case .ready: return "Native Apple Silicon build ready"
-        case .building(let p): return p.map { "Building the native game: \($0)%" } ?? "Building the native game…"
+        case .building(let p, let left):
+            guard let p else { return "Building the native game for this Mac…" }
+            return "Building the native game: \(p)%" + (left.map { $0 <= 1 ? ", about a minute left" : ", about \($0) min left" } ?? "")
         case .failed: return "Native build failed: playing under Rosetta"
         }
     }
@@ -25,8 +27,16 @@ enum NativeStatus: Equatable {
                   ((try? $1.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast)
               }) else { return nil }
         if fm.fileExists(atPath: dir.appendingPathComponent("liblifted.dylib").path) { return .ready }
-        guard let log = try? String(contentsOf: dir.appendingPathComponent("build.log"), encoding: .utf8) else { return nil }
-        return parse(log)
+        let logURL = dir.appendingPathComponent("build.log")
+        guard let log = try? String(contentsOf: logURL, encoding: .utf8) else { return nil }
+        let status = parse(log)
+        // Time left from the rate so far (the log is created when the build starts).
+        if case .building(let p?, _) = status, p >= 5,
+           let started = try? logURL.resourceValues(forKeys: [.creationDateKey]).creationDate {
+            let elapsed = Date().timeIntervalSince(started)
+            return .building(percent: p, minutesLeft: Int((elapsed * Double(100 - p) / Double(p) / 60).rounded(.up)))
+        }
+        return status
     }
 
     static func parse(_ log: String) -> NativeStatus {

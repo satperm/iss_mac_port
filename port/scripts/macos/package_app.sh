@@ -52,6 +52,18 @@ set_rpath() { # file new-rpath
 for exe in tlg-probe tlggpu-host tlggpu-host-macos27; do
     set_rpath "$contents/MacOS/$exe" @executable_path/../Frameworks
 done
+# Experimental native Apple Silicon build (port/native): the executable without game code, its own GPU library
+# (the TLG_NATIVE_PROCESS build) in Frameworks/native, and the kit that builds the game's code on the player's Mac.
+if [[ -x out/native/iss-native && -f out/native-kit/build_from_game.sh && -f out/gpu-native/libtlggpu.dylib ]]; then
+    install -m755 out/native/iss-native "$contents/MacOS/"
+    set_rpath "$contents/MacOS/iss-native" @executable_path/../Frameworks/native
+    install_name_tool -add_rpath @executable_path/../Frameworks "$contents/MacOS/iss-native"
+    mkdir -p "$contents/Frameworks/native"
+    install -m755 out/gpu-native/libtlggpu.dylib "$contents/Frameworks/native/"
+    set_rpath "$contents/Frameworks/native/libtlggpu.dylib" @loader_path/..
+    mkdir -p "$contents/Resources/port/out"; cp -R out/native-kit "$contents/Resources/port/out/native-kit"
+    echo "native build included"
+fi
 
 # One universal file each: the x86-64 slice for tlg-probe, arm64 for the GPU process.
 universal() { # name x86_64-file arm64-file
@@ -71,7 +83,8 @@ for marker in MVK_TLG_CONCURRENT_DISPATCH MVK_TLG_LAZY_CACHE_LIBS; do
 done
 install -m755 deps/x86_64/lib/libMoltenVK.dylib "$contents/Frameworks/"   # already universal, patched
 # Every @rpath dependency must be in the bundle, and nothing may link outside it and the system.
-for file in "$contents"/MacOS/* "$contents"/Frameworks/*; do
+for file in "$contents"/MacOS/* "$contents"/Frameworks/* "$contents"/Frameworks/native/*; do
+    [[ -f $file ]] || continue
     for arch in x86_64 arm64; do
         lipo -info "$file" | grep -q "$arch" || continue
         while read -r dep; do
@@ -162,7 +175,11 @@ EOF
 # Inner code first, then the app: the changed rpaths invalidated the build's signatures.
 find "$py" -type f \( -name '*.so' -o -name '*.dylib' \) -exec codesign --force --sign - {} + >/dev/null
 codesign --force --sign - "$py/bin/python3.12" >/dev/null 2>&1 || true
-for file in "$contents"/Frameworks/* "$contents"/MacOS/tlg*; do codesign --force --sign - "$file" >/dev/null 2>&1; done
+for file in "$contents"/Frameworks/* "$contents"/MacOS/tlg*; do [[ -f $file ]] || continue; codesign --force --sign - "$file" >/dev/null 2>&1; done
+for file in "$contents"/Frameworks/native/* "$contents"/MacOS/iss-native "$contents"/Resources/port/out/native-kit/bin/* \
+            "$contents"/Resources/port/out/native-kit/llvm/bin/clang "$contents"/Resources/port/out/native-kit/llvm/bin/lld; do
+    [[ -f $file ]] && codesign --force --sign - "$file" >/dev/null 2>&1
+done
 codesign --force --sign - "$app" >/dev/null
 codesign --verify --deep --strict "$app" || { echo "The signature does not verify" >&2; exit 1; }
 

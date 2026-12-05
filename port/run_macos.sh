@@ -188,9 +188,11 @@ if [[ ${TLG_PRECOMPILE:-1} != 0 && -z ${TLG_PRECOMPILE_JOBS:-} ]]; then
     "$PYTHON" scripts/macos/prepare_shader_jobs.py "$game" "$jobs" && export TLG_PRECOMPILE_JOBS=$jobs
 fi
 # Experimental native Apple Silicon build (native/README.md; ISS_NATIVE=0: always Rosetta). The game's code is
-# translated and compiled on this Mac from the player's own files, once, in the background while this session runs
-# under Rosetta; the next start runs native. Cache: ~/Library/Caches/ISS-Native/<image + kit hash>.
-native_host=${ISS_NATIVE_HOST:-out/native/iss-native}; native_kit=${ISS_NATIVE_KIT:-out/native-kit}
+# translated and compiled on this Mac from the player's own files, once, at the first start; then the game runs
+# native. A failed build falls back to Rosetta. Cache: ~/Library/Caches/ISS-Native/<image + kit hash>.
+native_host=${ISS_NATIVE_HOST:-out/native/iss-native}
+[[ -z ${ISS_NATIVE_HOST:-} && -x ../../MacOS/iss-native ]] && native_host=../../MacOS/iss-native   # inside ISS.app
+native_kit=${ISS_NATIVE_KIT:-out/native-kit}
 if [[ ${ISS_NATIVE:-1} != 0 && $(uname -m) == arm64 && -x $native_host && -f $native_kit/build_from_game.sh ]]; then
     native_key=$( { shasum -a 256 "$out/boot-linked.bin" | cut -d' ' -f1
                     cat "$native_kit"/bin/* "$native_kit"/tables/* "$native_kit/build_from_game.sh" "$native_host" | shasum -a 256; } |
@@ -208,17 +210,21 @@ if [[ ${ISS_NATIVE:-1} != 0 && $(uname -m) == arm64 && -x $native_host && -f $na
         exec "$native_host" "$out/boot-linked.bin" --app0 "$game" --user "${TLG_USER_DIR:-$data/user}" \
             --content-profile "$out/content.bin"
     fi
-    if ! { [[ -f $native_cache/build.pid ]] && kill -0 "$(cat "$native_cache/build.pid")" 2>/dev/null; }; then
-        perf=$(sysctl -n hw.perflevel0.physicalcpu 2>/dev/null || echo 4); jobs=$(( perf > 2 ? perf - 1 : 1 ))
+    # First start: build in the foreground (the launcher shows the progress); the game starts native when it is
+    # done, or under Rosetta if the build failed (then once per new app/game version).
+    if ! grep -q FAILED "$native_cache/build.log" 2>/dev/null; then
+        perf=$(sysctl -n hw.perflevel0.physicalcpu 2>/dev/null || echo 4); jobs=$perf
         mem_gb=$(( $(sysctl -n hw.memsize) / 1073741824 )); (( mem_gb <= 16 && jobs > 4 )) && jobs=4; (( mem_gb <= 8 )) && jobs=2
-        echo "Native: building the native game in the background ($jobs jobs); this session runs under Rosetta"
-        ( nohup nice -n 10 env HOST="$PWD/$native_host" NATIVE="$PWD/$native_kit" \
-            bash "$native_kit/build_from_game.sh" "$out/boot-linked.bin" "$native_cache/work" "$jobs" > "$native_cache/build.log" 2>&1 \
-          && mv -f "$native_cache/work/liblifted.dylib" "$native_cache/liblifted.dylib" && rm -rf "${native_cache:?}/work" \
-          || echo "FAILED" >> "$native_cache/build.log" ) &
-        echo $! > "$native_cache/build.pid"
-    else
-        echo "Native: the native build is still running ($native_cache/build.log)"
+        echo "Native: first start: building the native game for this Mac ($jobs jobs, a few minutes, once)"
+        if env HOST="$PWD/$native_host" NATIVE="$PWD/$native_kit" \
+             bash "$native_kit/build_from_game.sh" "$out/boot-linked.bin" "$native_cache/work" "$jobs" > "$native_cache/build.log" 2>&1 &&
+           mv -f "$native_cache/work/liblifted.dylib" "$native_cache/liblifted.dylib"; then
+            rm -rf "${native_cache:?}/work"
+            echo "Native: build done"
+            exec /bin/bash "$0" "$@"   # start again: now the native build runs
+        fi
+        echo "FAILED" >> "$native_cache/build.log"
+        echo "Native: the native build failed ($native_cache/build.log): starting under Rosetta"
     fi
 fi
 exec "$probe" "${probe_args[@]}"
