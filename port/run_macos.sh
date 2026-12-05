@@ -187,4 +187,38 @@ if [[ ${TLG_PRECOMPILE:-1} != 0 && -z ${TLG_PRECOMPILE_JOBS:-} ]]; then
     jobs=${TLG_USER_DIR:-$data/user}/cache/shader-jobs.bin
     "$PYTHON" scripts/macos/prepare_shader_jobs.py "$game" "$jobs" && export TLG_PRECOMPILE_JOBS=$jobs
 fi
+# Experimental native Apple Silicon build (native/README.md; ISS_NATIVE=0: always Rosetta). The game's code is
+# translated and compiled on this Mac from the player's own files, once, in the background while this session runs
+# under Rosetta; the next start runs native. Cache: ~/Library/Caches/ISS-Native/<image + kit hash>.
+native_host=${ISS_NATIVE_HOST:-out/native/iss-native}; native_kit=${ISS_NATIVE_KIT:-out/native-kit}
+if [[ ${ISS_NATIVE:-1} != 0 && $(uname -m) == arm64 && -x $native_host && -f $native_kit/build_from_game.sh ]]; then
+    native_key=$( { shasum -a 256 "$out/boot-linked.bin" | cut -d' ' -f1
+                    cat "$native_kit"/bin/* "$native_kit"/tables/* "$native_kit/build_from_game.sh" "$native_host" | shasum -a 256; } |
+                  shasum -a 256 | cut -c1-16)
+    native_cache=$HOME/Library/Caches/ISS-Native/$native_key; mkdir -p "$native_cache"
+    if [[ -f $native_cache/liblifted.dylib ]]; then
+        echo "Native: running the native build ($native_cache)"
+        export ISS_LIFTED=$native_cache/liblifted.dylib; unset TLG_GPU_PROCESS   # one native process
+        export MVK_CONFIG_USE_METAL_ARGUMENT_BUFFERS=0 MVK_CONFIG_MAX_ACTIVE_METAL_COMMAND_BUFFERS_PER_QUEUE=512
+        export MVK_CONFIG_PREFILL_METAL_COMMAND_BUFFERS=2 MVK_CONFIG_SYNCHRONOUS_QUEUE_SUBMITS=0 MVK_CONFIG_LIVE_CHECK_ALL_RESOURCES=1
+        export MVK_CONFIG_VK_SEMAPHORE_SUPPORT_STYLE=${MVK_CONFIG_VK_SEMAPHORE_SUPPORT_STYLE:-0} MVK_TLG_CONCURRENT_DISPATCH=1
+        export TLG_ACB_QUEUE=${ISS_NATIVE_ACB_QUEUE:-0} TLG_FRAMES_COPY=${TLG_FRAMES_COPY:-0} TLG_PARTICLES_HALF_PAIR=${TLG_PARTICLES_HALF_PAIR:-1}
+        export TLG_ACB_FRAME_SYNC=${TLG_ACB_FRAME_SYNC:-1} TLG_PARTICLE_JOIN=${TLG_PARTICLE_JOIN:-1}
+        export TLG_UNIFIED_MEMORY=1 TLG_UNIFIED_RANGE=0x8800000000:0x13bff0000 TLG_GUEST_GPU_BASE=0x8800000000
+        exec "$native_host" "$out/boot-linked.bin" --app0 "$game" --user "${TLG_USER_DIR:-$data/user}" \
+            --content-profile "$out/content.bin"
+    fi
+    if ! { [[ -f $native_cache/build.pid ]] && kill -0 "$(cat "$native_cache/build.pid")" 2>/dev/null; }; then
+        perf=$(sysctl -n hw.perflevel0.physicalcpu 2>/dev/null || echo 4); jobs=$(( perf > 2 ? perf - 1 : 1 ))
+        mem_gb=$(( $(sysctl -n hw.memsize) / 1073741824 )); (( mem_gb <= 16 && jobs > 4 )) && jobs=4; (( mem_gb <= 8 )) && jobs=2
+        echo "Native: building the native game in the background ($jobs jobs); this session runs under Rosetta"
+        ( nohup nice -n 10 env HOST="$PWD/$native_host" NATIVE="$PWD/$native_kit" \
+            bash "$native_kit/build_from_game.sh" "$out/boot-linked.bin" "$native_cache/work" "$jobs" > "$native_cache/build.log" 2>&1 \
+          && mv -f "$native_cache/work/liblifted.dylib" "$native_cache/liblifted.dylib" && rm -rf "${native_cache:?}/work" \
+          || echo "FAILED" >> "$native_cache/build.log" ) &
+        echo $! > "$native_cache/build.pid"
+    else
+        echo "Native: the native build is still running ($native_cache/build.log)"
+    fi
+fi
 exec "$probe" "${probe_args[@]}"

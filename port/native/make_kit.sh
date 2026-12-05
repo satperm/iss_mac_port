@@ -21,7 +21,7 @@ clang $CF -O2 -w -I"$P/deps/src/zydis/include" -I"$P/deps/src/zydis/dependencies
   -I"$N/lifter" "$N/lifter/liftall.c" "$ZB/libZydis.a" "$ZB/zycore/libZycore.a" -o "$K/bin/lifter"
 clang $CF -O2 -w -I"$P/src" "$N/prepatch.c" -o "$K/bin/prepatch"
 clang $CF -O2 -w -I"$P/src" "$N/native_res_image.c" -o "$K/bin/native_res_image"
-cp -R "$N/tables" "$N/sysinc" "$K/"; cp "$N/build_from_game.sh" "$K/"
+cp -R "$N/tables" "$N/sysinc" "$K/"; install -m755 "$N/build_from_game.sh" "$K/"
 cp "$L/bin/clang" "$K/llvm/bin/clang" 2>/dev/null || cp "$L/bin/clang-"* "$K/llvm/bin/clang"
 cp "$L/bin/lld" "$K/llvm/bin/lld"; ln -sf lld "$K/llvm/bin/ld64.lld"
 ver=$(ls "$L/lib/clang" | head -1); mkdir -p "$K/llvm/lib/clang/$ver"; cp -R "$L/lib/clang/$ver/include" "$K/llvm/lib/clang/$ver/"
