@@ -36,10 +36,12 @@ step "lift"
 # 3. compile the shards without the SDK: our libc headers + clang's own (arm_neon.h etc.)
 O="$W/obj"; rm -rf "${O:?}"; mkdir -p "$O"
 RES=$("$CC" -print-resource-dir)
-export SHC="$CC -arch arm64 -mmacosx-version-min=15.0 -O2 -fno-strict-aliasing -ffp-contract=off -fno-stack-protector \
- -nostdinc -isystem $NATIVE/sysinc -isystem $RES/include -DRT_ALL_ON -DRT_FAST_DISPATCH -DLIFT_FIXED_IB=0x8000000000ull -w" SHO="$O"
+# Paths go to the compile one by one, quoted: the app may sit in a folder with spaces ("My Games/ISS.app").
+export SHC_CC="$CC" SHC_SYSINC="$NATIVE/sysinc" SHC_RESINC="$RES/include" SHO="$O"
+export SHC_FLAGS="-arch arm64 -mmacosx-version-min=15.0 -O2 -fno-strict-aliasing -ffp-contract=off -fno-stack-protector \
+ -nostdinc -DRT_ALL_ON -DRT_FAST_DISPATCH -DLIFT_FIXED_IB=0x8000000000ull -w"
 total=$(ls "$W"/alln/shard_*.c "$W/alln/dispatch.c" | wc -l | tr -d ' ')
-( cd "$W/alln" && ls shard_*.c dispatch.c | xargs -P "$J" -n 1 sh -c '$SHC -I. -c "$1" -o "$SHO/$1.o" || echo FAIL "$1"' _ ) &
+( cd "$W/alln" && ls shard_*.c dispatch.c | xargs -P "$J" -n 1 sh -c '"$SHC_CC" $SHC_FLAGS -isystem "$SHC_SYSINC" -isystem "$SHC_RESINC" -I. -c "$1" -o "$SHO/$1.o" || echo FAIL "$1"' _ ) &
 cc=$!
 while kill -0 $cc 2>/dev/null; do echo "progress $(ls "$O" | wc -l | tr -d ' ')/$total"; sleep 5; done
 wait $cc
