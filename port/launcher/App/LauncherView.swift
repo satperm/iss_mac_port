@@ -76,6 +76,12 @@ struct LauncherView: View {
                     .disabled(model.stopping)
                     .help("Close the running game. Save in the game first.")
                 } else {
+                    TimelineView(.periodic(from: .now, by: 2)) { _ in
+                        if let native = NativeStatus.current() {
+                            Text(native.text).font(.caption).foregroundStyle(.secondary)
+                                .help("The game's code is compiled for Apple Silicon from your own game files, once, while you play under Rosetta. Set ISS_NATIVE=0 in launch.conf to always use Rosetta.")
+                        }
+                    }
                     Button(action: model.play) {
                         Text("Play").frame(minWidth: 80)
                     }

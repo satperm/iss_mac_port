@@ -269,6 +269,12 @@ do {
     check(report.issueURL?.absoluteString.hasPrefix("https://github.com/satperm/iss_mac_port/issues/new") == true, "issue link")
 }
 
+// NativeStatus: build log parsing
+check(NativeStatus.parse("lift 14 s\nprogress 42/84\n") == .building(percent: 50), "native progress 42/84 -> 50%")
+check(NativeStatus.parse("progress 84/84\n") == .building(percent: 99), "native progress capped below 100 until ready")
+check(NativeStatus.parse("functions 46286\n") == .building(percent: nil), "native build started, no progress yet")
+check(NativeStatus.parse("progress 3/84\nFAILED\n") == .failed, "native build failed")
+
 if failures == 0 {
     print("PASS: launcher model tests")
 } else {
