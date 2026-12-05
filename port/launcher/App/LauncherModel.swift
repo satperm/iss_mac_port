@@ -218,7 +218,7 @@ final class LauncherModel: ObservableObject {
                                                 power: PowerState.current(),
                                                 lowPowerMode: ProcessInfo.processInfo.isLowPowerModeEnabled)
         let report = DetailedBenchmark.Report(full: full, half: half, cap: detailedCap, machine: machine,
-                                              settings: ["ISS for Mac \(appVersion)"] + settings.summary, date: Date())
+                                              settings: ["ISS for Mac \(appVersion)"] + NativeStatus.summary(settings.summary), date: Date())
         benchmarkIssue = report.issueURL
         let stamp = ISO8601DateFormatter().string(from: report.date).replacingOccurrences(of: ":", with: "-")
         let folder = logsFolder.appendingPathComponent("Benchmarks/detailed-\(stamp)")
@@ -240,7 +240,7 @@ final class LauncherModel: ObservableObject {
         }
         let system = SystemInfo.current(appVersion: appVersion)
         let report = Benchmark.report(result, system: system,
-                                      settings: ["ISS for Mac \(appVersion)"] + settings.summary)
+                                      settings: ["ISS for Mac \(appVersion)"] + NativeStatus.summary(settings.summary))
         benchmarkIssue = Benchmark.issueURL(result, system: system, report: report)
         let folder = logsFolder.appendingPathComponent("Benchmarks")
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -287,7 +287,7 @@ final class LauncherModel: ObservableObject {
         do {
             let log = try SessionLogWriter(folder: logsFolder, appVersion: appVersion)
             log.note("ISS for Mac \(appVersion) on \(SystemInfo.current(appVersion: appVersion).line); "
-                     + "\(settings.summary.joined(separator: ", ")); game folder \(settings.gameDir?.path ?? "?")")
+                     + "\(NativeStatus.summary(settings.summary).joined(separator: ", ")); game folder \(settings.gameDir?.path ?? "?")")
             gameProcess = try GameRunner.start(plan, log: log) { [weak self] status in self?.finished(status) }
             sessionLog = log.text
             sessionStart = log.start
@@ -338,7 +338,7 @@ final class LauncherModel: ObservableObject {
         } else {
             let log = (try? String(contentsOf: logURL, encoding: .utf8)) ?? ""
             let (logName, system, summary, ended) = (logURL.lastPathComponent, SystemInfo.current(appVersion: appVersion),
-                                                     settings.summary, Date())
+                                                     NativeStatus.summary(settings.summary), Date())
             let started = sessionStart
             let makeReport: @Sendable ([NativeCrash]) -> CrashReport = { natives in
                 CrashReport(status: status, log: log, logName: logName, system: system, settings: summary,

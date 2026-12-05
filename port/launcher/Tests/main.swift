@@ -272,6 +272,8 @@ do {
 // NativeStatus: build log parsing
 check(NativeStatus.parse("lift 14 s\nprogress 42/84\n") == .building(percent: 50), "native progress 42/84 -> 50%")
 check(NativeStatus.building(percent: 50, minutesLeft: 3).text == "Building the native game: 50%, about 3 min left", "native time left text")
+check(NativeStatus.summary(["full screen", "GPU process"], native: true) == ["full screen", "native build"], "native summary label")
+check(NativeStatus.summary(["GPU process"], native: false) == ["GPU process"], "Rosetta summary label")
 check(NativeStatus.parse("progress 84/84\n") == .building(percent: 99), "native progress capped below 100 until ready")
 check(NativeStatus.parse("functions 46286\n") == .building(percent: nil), "native build started, no progress yet")
 check(NativeStatus.parse("progress 3/84\nFAILED\n") == .failed, "native build failed")

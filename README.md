@@ -208,6 +208,32 @@ At 1080p an M3 Max is limited by the processor (the thread that records the draw
 chip. Players' benchmarks so far: M1 Max 64 GB (0.1.17, quality Lowest, render scale 50% with MetalFX, cap 30):
 30 FPS; M5 24 GB (0.1.19, render scale 100% with MetalFX, display cap): 59 FPS at a 60 Hz cap.
 
+### Recommended settings by Mac
+
+From the launcher's Detailed benchmark (truck crash, standing) with the native build 0.3.0 test 8,
+one setting changed at a time (issues [#188-#199](https://github.com/satperm/iss_mac_port/issues?q=label%3Abenchmark)).
+
+**MacBook Air M1, 8 GB** (the minimum; playable only at low resolution, short sessions):
+
+| Setting | Value |
+|---|---|
+| Quality | Lowest |
+| Shadow detail | Lowest |
+| FPS cap | 30 |
+| Output | 1080p |
+| Render scale | **33%** (50% also holds 30 FPS but leaves the GPU 86% busy, no headroom for heavier scenes) |
+| Upscaler | **Off** (MetalFX costs more than it saves on an M1) |
+
+Render scale on the M1 Air: 33% and 50% → 30 FPS (cap), 67% → 22, 75% → 14.5, 85% → 14, 100% → 12.5.
+The game uses about 6 GB of the 8 GB: macOS reports memory pressure and swaps 1.5-2 GB, and the fanless
+Air warms up after 15-20 minutes, so long sessions get slower. Close other apps (browsers especially) first.
+
+**MacBook Pro M5 Pro, 24 GB** (quality Original, shadows Full, display cap 120 Hz): 1080p → 120 FPS (cap,
+GPU 88% busy), 1440p → 87, 4K → 47.
+
+**MetalFX only helps with a render scale below 100%.** At 100% it renders the full frame and then adds
+its own pass (M5 Pro, 4K: 47 FPS without, 39 with). For 4K on a Pro chip try 50-67% with MetalFX.
+
 **Long sessions on a MacBook Pro: set Energy Mode to High Power.** In the default Automatic mode
 macOS lowers the CPU clocks after about 3-4 minutes of play, and the frame rate settles 15-20%
 lower (M3 Max, 9 minutes standing: bridge 101 -> 83 FPS, truck crash 75 -> 61). With **System

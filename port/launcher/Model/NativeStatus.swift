@@ -50,3 +50,19 @@ enum NativeStatus: Equatable {
         return .building(percent: nil)
     }
 }
+
+extension NativeStatus {
+    /// The settings summary with the process line naming the native build when it will run (a ready build on Apple
+    /// Silicon, ISS_NATIVE not 0): "GPU process" is the Rosetta path's label.
+    static func summary(_ items: [String], native: Bool = NativeStatus.willRunNative()) -> [String] {
+        native ? items.map { $0 == "GPU process" || $0 == "single process" ? "native build" : $0 } : items
+    }
+
+    static func willRunNative(env: [String: String] = ProcessInfo.processInfo.environment) -> Bool {
+        #if arch(arm64)
+        return env["ISS_NATIVE"] != "0" && current() == .ready
+        #else
+        return false
+        #endif
+    }
+}
