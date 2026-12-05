@@ -152,6 +152,9 @@ TLG_PARTICLES=${TLG_PARTICLES:-shared}
 case $TLG_PARTICLES in
     shared)
         export TLG_UNIFIED_MEMORY=${TLG_UNIFIED_MEMORY:-1}
+        # Macs with 8 GB: Metal buffers are at most 4 GiB, so the zero-copy range is the first 4 GiB of the game's GPU
+        # memory (its per-frame heap at 0x7048000000 included); the rest goes through arenas made on demand.
+        (( $(sysctl -n hw.memsize) <= 8 * 1073741824 )) && export TLG_UNIFIED_RANGE=${TLG_UNIFIED_RANGE:-0x7000000000:0x100000000}
         # The late particle read is what lets the game see its GPU particles (smoke, rain,
         # sparks). It lost the device in the burning building before 2026-10-31; with that day's
         # fixes: no hang in 240 s there, smoke/rain/neon back, bridge clean.
@@ -193,10 +196,7 @@ fi
 native_host=${ISS_NATIVE_HOST:-out/native/iss-native}
 [[ -z ${ISS_NATIVE_HOST:-} && -x ../../MacOS/iss-native ]] && native_host=../../MacOS/iss-native   # inside ISS.app
 native_kit=${ISS_NATIVE_KIT:-out/native-kit}
-# Macs with 8 GB: Metal buffers are at most 4 GiB there and the GPU buffer cache cannot spread the game's 5 GB of
-# GPU memory over several (buffer_cache GetArena assertion on an M1 Air): Rosetta until it can. ISS_NATIVE=1 forces it.
 native_default=1
-(( $(sysctl -n hw.memsize) <= 8 * 1073741824 )) && native_default=0
 if [[ ${ISS_NATIVE:-$native_default} != 0 && $(uname -m) == arm64 && -x $native_host && -f $native_kit/build_from_game.sh ]]; then
     native_key=$( { shasum -a 256 "$out/boot-linked.bin" | cut -d' ' -f1
                     cat "$native_kit"/bin/* "$native_kit"/tables/* "$native_kit/build_from_game.sh" "$native_host" | shasum -a 256; } |
@@ -210,15 +210,12 @@ if [[ ${ISS_NATIVE:-$native_default} != 0 && $(uname -m) == arm64 && -x $native_
         export MVK_CONFIG_VK_SEMAPHORE_SUPPORT_STYLE=${MVK_CONFIG_VK_SEMAPHORE_SUPPORT_STYLE:-0} MVK_TLG_CONCURRENT_DISPATCH=1
         export TLG_ACB_QUEUE=${ISS_NATIVE_ACB_QUEUE:-0} TLG_FRAMES_COPY=${TLG_FRAMES_COPY:-0} TLG_PARTICLES_HALF_PAIR=${TLG_PARTICLES_HALF_PAIR:-1}
         export TLG_ACB_FRAME_SYNC=${TLG_ACB_FRAME_SYNC:-1} TLG_PARTICLE_JOIN=${TLG_PARTICLE_JOIN:-1}
-        # The game's GPU memory shared with the GPU in one Vulkan buffer (5.3 GB). Macs with 8 GB allocate at most
-        # 4 GiB in one piece (M1 Air: VK_ERROR_OUT_OF_DEVICE_MEMORY), and a smaller range lets GPU buffers cross its
-        # end (GetArena assertion): there the game's memory is copied instead (Seattle on an M3 Max 77 vs 100 FPS).
-        if (( $(sysctl -n hw.memsize) <= 8 * 1073741824 )); then
-            export TLG_UNIFIED_MEMORY=${ISS_NATIVE_UNIFIED:-0}
-        else
-            export TLG_UNIFIED_MEMORY=${ISS_NATIVE_UNIFIED:-1}
-        fi
-        export TLG_UNIFIED_RANGE=${TLG_UNIFIED_RANGE:-0x8800000000:0x13bff0000} TLG_GUEST_GPU_BASE=0x8800000000
+        # The game's GPU memory shared with the GPU in one Vulkan buffer (5.3 GB); Macs with 8 GB allocate at most 4 GiB
+        # in one piece: there the first 4 GiB, the rest through arenas made on demand and merged (buffer_cache GetArena).
+        unified_size=0x13bff0000
+        (( $(sysctl -n hw.memsize) <= 8 * 1073741824 )) && unified_size=0x100000000
+        export TLG_UNIFIED_MEMORY=${ISS_NATIVE_UNIFIED:-1} TLG_UNIFIED_RANGE=${ISS_NATIVE_UNIFIED_RANGE:-0x8800000000:$unified_size}
+        export TLG_GUEST_GPU_BASE=0x8800000000
         exec "$native_host" "$out/boot-linked.bin" --app0 "$game" --user "${TLG_USER_DIR:-$data/user}" \
             --content-profile "$out/content.bin"
     fi
