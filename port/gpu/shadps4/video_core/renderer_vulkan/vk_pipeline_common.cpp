@@ -277,9 +277,38 @@ void Pipeline::BindResources(Scheduler& scheduler, DescriptorWrites& set_writes,
         IsCompute() ? vk::PipelineBindPoint::eCompute : vk::PipelineBindPoint::eGraphics;
     const auto stage_flags = IsCompute() ? vk::ShaderStageFlagBits::eCompute : AllGraphicsStageBits;
     const vk::PipelineLayout layout = *pipeline_layout;
-    scheduler.Record([layout, stage_flags, push_data](vk::CommandBuffer cmdbuf) {
-        cmdbuf.pushConstants(layout, stage_flags, 0u, sizeof(push_data), &push_data);
-    });
+    // tlg: TLG_PUSH_SKIP (default on; 0: off): the same push constants as the last push of this
+    // command buffer with the same layout and stages are not recorded again (MoltenVK copies and
+    // re-encodes 512 bytes per push; push constants stay bound across draws with that layout).
+    static const bool push_skip = [] {
+        const char* env = std::getenv("TLG_PUSH_SKIP");
+        return !(env && *env == '0');
+    }();
+    auto& cache = scheduler.push_cache;
+    const u64 tick = scheduler.CurrentTick();
+    static_assert(sizeof(push_data) <= sizeof(cache.data));
+    if (push_skip && cache.tick == tick && cache.layout == VkPipelineLayout(layout) &&
+        cache.stages == u32(stage_flags) && cache.size == sizeof(push_data) &&
+        std::memcmp(cache.data.data(), &push_data, sizeof(push_data)) == 0) {
+        ++cache.hits;
+    } else {
+        ++cache.misses;
+        if (push_skip) {
+            cache.tick = tick;
+            cache.layout = VkPipelineLayout(layout);
+            cache.stages = u32(stage_flags);
+            cache.size = sizeof(push_data);
+            std::memcpy(cache.data.data(), &push_data, sizeof(push_data));
+        }
+        scheduler.Record([layout, stage_flags, push_data](vk::CommandBuffer cmdbuf) {
+            cmdbuf.pushConstants(layout, stage_flags, 0u, sizeof(push_data), &push_data);
+        });
+    }
+    static const bool push_skip_stats = std::getenv("TLG_PUSH_STATS") != nullptr;
+    if (push_skip_stats && ((cache.hits + cache.misses) & 65535) == 0) {
+        std::printf("Push constants: %llu skipped, %llu recorded\n", (unsigned long long)cache.hits,
+                    (unsigned long long)cache.misses);
+    }
 
     // Bind descriptor set.
     if (count == 0) {

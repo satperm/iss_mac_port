@@ -60,8 +60,13 @@ extern std::atomic<uint64_t> size;
 
 namespace VideoCore {
 
+#ifdef TLG_NATIVE_PROCESS
+constexpr size_t PM_PAGE_SIZE = 16_KB; // native arm64 process: mprotect works on 16K pages
+constexpr size_t PM_PAGE_BITS = 14;
+#else
 constexpr size_t PM_PAGE_SIZE = 4_KB;
 constexpr size_t PM_PAGE_BITS = 12;
+#endif
 
 struct PageManager::Impl {
     using PageState = VideoCore::PageState;

@@ -121,11 +121,12 @@ public:
         std::vector<u32> commands;
         std::unique_ptr<PreparedDraw[]> draws;
         u32 num_draws{};
-        std::vector<std::unique_ptr<u32[]>> flat_chunks; ///< from the claiming worker
+        std::vector<std::unique_ptr<u32[]>> flat_chunks; ///< from the claiming workers
+        std::mutex flat_mutex;                           ///< workers append their chunks
         u64 start_checksum{}, end_checksum{}; ///< set by the scanner
         AmdGpu::RegDelta delta;                ///< registers written, values at the end
         std::atomic<bool> scanned{false};
-        std::atomic<bool> claimed{false};
+        std::atomic<u32> claimed{0}; ///< stripes claimed (TLG_PREP_STRIPES workers per buffer)
         std::atomic<bool> gpu_done{false};
     };
 

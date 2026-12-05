@@ -2,6 +2,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #ifndef _WIN32
+#ifdef __APPLE__
+#include <os/signpost.h>
+#endif
 #include <set>
 #include <array>
 #include <atomic>
@@ -70,6 +73,23 @@ static Shader::PushData MakeUserData(const AmdGpu::Regs& regs) {
 
 void StartMark(const char* what);
 
+// tlg: the game's compute queue scheduler (TLG_ACB_QUEUE), for tlg_acb_wait_submitted.
+static Scheduler* g_tlg_acb_scheduler = nullptr;
+} // namespace Vulkan
+/// tlg (native frames ahead): wait until the compute-queue work submitted so far is done on the GPU
+/// (at most timeout_ms). Returns 1 when done, 0 on timeout or without a compute queue.
+extern "C" int tlg_acb_wait_submitted(int timeout_ms) {
+    auto* s = Vulkan::g_tlg_acb_scheduler;
+    if (!s) return 0;
+    const u64 tick = s->CurrentTick() - 1;
+    const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
+    while (!s->IsFree(tick)) {
+        if (std::chrono::steady_clock::now() >= end) return 0;
+        std::this_thread::sleep_for(std::chrono::microseconds(50));
+    }
+    return 1;
+}
+namespace Vulkan {
 Rasterizer::Rasterizer(const Instance& instance_, Scheduler& scheduler_, Runtime& runtime_,
                        AmdGpu::Liverpool* liverpool_)
     : instance{instance_}, scheduler{scheduler_}, runtime{runtime_}, page_manager{this},
@@ -132,6 +152,7 @@ Rasterizer::Rasterizer(const Instance& instance_, Scheduler& scheduler_, Runtime
     if (instance.GetComputeQueue()) {
         acb_scheduler = std::make_unique<Scheduler>(instance, instance.GetComputeQueue(),
                                                     instance.GetComputeQueueFamilyIndex());
+        g_tlg_acb_scheduler = acb_scheduler.get();
         scheduler.SetCompanion(acb_scheduler.get());
         acb_fence_thread = std::jthread(std::bind_front(&Rasterizer::AcbFenceThread, this));
 
@@ -2121,6 +2142,7 @@ void IndirectStats(u64 vs, u32 prim, bool indexed, VAddr args, u32 max_count, bo
 void Rasterizer::DrawIndirectRecord(const GraphicsPipeline* pipeline, bool is_indexed,
                                     const IndirectDraw& indirect) {
     CountTessDraw(pipeline, true);
+    AmdGpu::Liverpool::tlg_last_indirect_tick.store(scheduler.CurrentTick(), std::memory_order_relaxed);
 #ifdef __APPLE__
     // tlg (macOS, diagnostic): TLG_MAC_SKIP_RECT_INDIRECT=1 drops indirect rect/quad-list draws
     // (GPU particles), to tell whether MoltenVK's tessellation emulation of them breaks frames.
@@ -2596,8 +2618,28 @@ void Rasterizer::SubmitIfWorkPiledUp(const RenderState& next_state) {
 #else
     constexpr bool tess_piled_up = false;
 #endif
-    if (!tess_piled_up && (limit == 0 || scheduler.WorkSinceSubmit() < limit ||
-                           !scheduler.WillBeginRendering(next_state))) {
+    // tlg: TLG_SUBMIT_INPASS=N (0: off): once N draws are recorded, submit inside a render
+    // pass too (it restarts with load ops LOAD). A large pass (the G-buffer after the 847x848
+    // pass) otherwise stays unsubmitted while all of it is recorded, and the GPU runs dry
+    // (trace 2026-12-01: ~6% of GPU time at 1080p and 1440p). Only when the restarted pass
+    // would clear nothing (a depth clear comes from a register and stays set).
+    static const u32 inpass_limit = [] {
+        const char* env = std::getenv("TLG_SUBMIT_INPASS");
+        return env && *env ? static_cast<u32>(std::strtoul(env, nullptr, 10)) : 0u;
+    }();
+    bool inpass = false;
+    if (inpass_limit != 0 && scheduler.WorkSinceSubmit() >= inpass_limit &&
+        !scheduler.WillBeginRendering(next_state)) {
+        bool clears = next_state.depth_stencil_attachment.depth_clear ||
+                      next_state.depth_stencil_attachment.stencil_clear;
+        for (u32 i = 0; i < next_state.num_color_attachments; ++i) {
+            clears |= next_state.color_attachments[i].is_clear != 0;
+        }
+        inpass = !clears;
+    }
+    if (!tess_piled_up && !inpass &&
+        (limit == 0 || scheduler.WorkSinceSubmit() < limit ||
+         !scheduler.WillBeginRendering(next_state))) {
         return;
     }
     // The submission waits for the recording thread, which may be waiting for a compute
@@ -2693,6 +2735,28 @@ Scheduler* Rasterizer::AcbTarget(const Shader::Info& cs, u32 flags, u64 main_rec
     if (!acb_scheduler || !(flags & 1u)) {
         return nullptr;
     }
+    // tlg: TLG_ACB_ASYNC_SHADERS=<hex>[,<hex>...] (experiment): only these compute shaders run on the compute queue;
+    // the game's other compute work (its particle simulation) stays on the main queue in order, where it cannot
+    // overtake the previous frame's graphics.
+    static const std::vector<u64> async_only = [] {
+        std::vector<u64> list;
+        if (const char* env = std::getenv("TLG_ACB_ASYNC_SHADERS")) {
+            for (const char* p = env; *p;) {
+                char* end = nullptr;
+                const u64 v = std::strtoull(p, &end, 16);
+                if (end == p) break;
+                list.push_back(v);
+                p = *end == ',' ? end + 1 : end;
+            }
+        }
+        return list;
+    }();
+    if (!async_only.empty() && std::find(async_only.begin(), async_only.end(), cs.pgm_hash) == async_only.end()) {
+        std::scoped_lock lock{acb_scheduler->CompanionMutex()};
+        AcbFlushCopies();
+        acb_needs_main = true;
+        return nullptr;
+    }
     static std::atomic<u64> routed{0}, kept{0}, main_waits{0};
     static const bool stats = [] {
         const char* v = std::getenv("TLG_ACB_PACKETS");
@@ -2734,6 +2798,51 @@ Scheduler* Rasterizer::AcbTarget(const Shader::Info& cs, u32 flags, u64 main_rec
     routed.fetch_add(1, std::memory_order_relaxed);
     std::scoped_lock lock{acb_scheduler->CompanionMutex()};
     AcbFlushCopies();
+    // tlg: TLG_ACB_FRAME_SYNC: the first compute-queue dispatch after a flip waits for the graphics work recorded
+    // so far (frame N-1 included: AmdGpu::Liverpool::ProcessCompute let the graphics queue parse it first).
+    static const int frame_sync = [] {
+        const char* v = std::getenv("TLG_ACB_FRAME_SYNC");
+        return v ? std::atoi(v) : 0;
+    }();
+    if (frame_sync == 3) {
+        // the game's per-frame buffers are paired by frame parity: with two frames in flight, frame N's compute
+        // rewrites what frame N-2's graphics may still draw. Wait for the main queue up to the flip before the last.
+        const u64 flips = AmdGpu::Liverpool::tlg_flips_recorded.load(std::memory_order_acquire);
+        if (flips != acb_flip_gen && flips >= 2) {
+            acb_flip_gen = flips;
+            const u64 tick = AmdGpu::Liverpool::tlg_flip_ticks[(flips - 1) & 7].load(std::memory_order_relaxed);
+            static std::atomic<u64> calls{0}, gpu_waits{0};
+            if (tick && !scheduler.IsFree(tick)) {
+                if (tick >= scheduler.CurrentTick()) {
+                    scheduler.Flush();
+                }
+                acb_scheduler->WaitNextSubmit(scheduler.GetWorkSemaphore()->Handle(), tick);
+                gpu_waits.fetch_add(1, std::memory_order_relaxed);
+            }
+            if ((calls.fetch_add(1, std::memory_order_relaxed) + 1) % 1200 == 0) {
+                std::printf("ACB frame sync: %llu GPU waits in 1200 frames\n", (unsigned long long)gpu_waits.exchange(0));
+            }
+        }
+    } else if (frame_sync == 2) {
+        // only up to frame N-1's last indirect draw (its GPU particles): its later passes overlap this compute
+        const u64 flips = AmdGpu::Liverpool::tlg_flips_recorded.load(std::memory_order_acquire);
+        if (flips != acb_flip_gen) {
+            acb_flip_gen = flips;
+            const u64 tick = AmdGpu::Liverpool::tlg_flip_indirect_tick.load(std::memory_order_relaxed);
+            if (tick) {
+                if (tick >= scheduler.CurrentTick()) {
+                    scheduler.Flush();
+                }
+                acb_scheduler->WaitNextSubmit(scheduler.GetWorkSemaphore()->Handle(), tick);
+            }
+        }
+    } else if (frame_sync) {
+        const u64 parsed = AmdGpu::Liverpool::tlg_flips_parsed.load(std::memory_order_acquire);
+        if (parsed != acb_flip_gen) {
+            acb_flip_gen = parsed;
+            acb_needs_main = true;
+        }
+    }
     // A binding that recorded on the main scheduler (an upload) must run first.
     if (acb_needs_main || scheduler.RecordCount() != main_records) {
         main_waits.fetch_add(1, std::memory_order_relaxed);
@@ -2751,6 +2860,9 @@ Scheduler* Rasterizer::AcbTarget(const Shader::Info& cs, u32 flags, u64 main_rec
 }
 
 bool Rasterizer::AcbFillGds(u32 offset, u32 num_bytes, u32 value) {
+    if (AmdGpu::Liverpool::tlg_acb_vqid_main.load(std::memory_order_relaxed)) {
+        return false;  // tlg: TLG_ACB_MAIN_VQIDS
+    }
     if (!acb_scheduler || !buffer_cache.UnifiedAlias()) {
         return false;
     }
@@ -2769,6 +2881,9 @@ bool Rasterizer::AcbFillGds(u32 offset, u32 num_bytes, u32 value) {
 }
 
 bool Rasterizer::AcbCopyGds(VAddr dst, u32 gds_offset, u32 num_bytes) {
+    if (AmdGpu::Liverpool::tlg_acb_vqid_main.load(std::memory_order_relaxed)) {
+        return false;  // tlg: TLG_ACB_MAIN_VQIDS
+    }
     if (!acb_scheduler || !buffer_cache.UnifiedAlias() || !buffer_cache.IsUnified(dst, num_bytes)) {
         return false;
     }
@@ -3018,6 +3133,9 @@ void Rasterizer::AcbIdle(void* context) {
 }
 
 bool Rasterizer::AcbCopyMemory(VAddr dst, VAddr src, u32 num_bytes) {
+    if (AmdGpu::Liverpool::tlg_acb_vqid_main.load(std::memory_order_relaxed)) {
+        return false;  // tlg: TLG_ACB_MAIN_VQIDS
+    }
     if (!acb_scheduler || !buffer_cache.UnifiedAlias() || !buffer_cache.IsUnified(dst, num_bytes) ||
         !buffer_cache.IsUnified(src, num_bytes) || ((dst | src | num_bytes) & 3) != 0 || num_bytes == 0) {
         return false;
@@ -7168,6 +7286,22 @@ void Rasterizer::MarkPass(const GraphicsPipeline* pipeline, const RenderState& s
                                                                    .info.pixel_format)
                                                : std::string{"-"},
                                  u32(vs.pgm_hash), u32(ps ? ps->pgm_hash : 0));
+#ifdef __APPLE__
+        // tlg: TLG_PASS_SIGNPOSTS=1 (diagnostic): os_signpost events when the draw thread starts a
+        // shadow / 847x848 pass and when the recorder reaches it (Instruments os_signpost lane).
+        static const bool signposts = [] {
+            const char* env = std::getenv("TLG_PASS_SIGNPOSTS");
+            return env && *env == '1';
+        }();
+        if (signposts && (state.width == 847 || state.width == 1024 || state.width == 2048)) {
+            static os_log_t log = os_log_create("tlg", "pass");
+            const int w = state.width;
+            os_signpost_event_emit(log, OS_SIGNPOST_ID_EXCLUSIVE, "pass_produced", "w=%d", w);
+            scheduler.Record([w](vk::CommandBuffer) {
+                os_signpost_event_emit(log, OS_SIGNPOST_ID_EXCLUSIVE, "pass_recorded", "w=%d", w);
+            });
+        }
+#endif
     }
     if (!profiler) {
         return;

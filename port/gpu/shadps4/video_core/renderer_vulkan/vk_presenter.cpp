@@ -252,6 +252,107 @@ struct FrameShots {
         }
     }
 };
+
+// tlg: TLG_LUMA_FILE=<path>: every presented game frame, a 64x36 grey thumbnail (box average) appended to <path>
+// as {u32 frame, 2304 bytes}, read back without stalling the present (four buffers, fences polled; a frame
+// whose fence is not done three frames later is waited for up to 30 ms or dropped). For unattended
+// one-frame flicker detection (screenshots are at most 20 a second).
+struct LumaTap {
+    static constexpr u32 kSlots = 4, kW = 64, kH = 36;
+    FILE* file = nullptr;
+    VkBuffer buffer[kSlots]{};
+    VmaAllocation allocation[kSlots]{};
+    void* mapped[kSlots]{};
+    u64 size = 0;
+    u32 width = 0, height = 0, frame = 0, recorded_slot = 0;
+    bool bgra = false, pending = false;
+    struct Entry { vk::Fence fence; u32 slot, frame, w, h; };
+    std::vector<Entry> queue;
+    LumaTap() {
+        if (const char* env = std::getenv("TLG_LUMA_FILE"); env && *env) {
+            file = std::fopen(env, "wb");
+        }
+    }
+    void Record(const Instance& instance, vk::CommandBuffer cmdbuf, vk::Image image, u32 w, u32 h, vk::Format format) {
+        if (!file) return;
+        const u64 needed = u64(w) * h * 4;
+        if (needed > size) {
+            for (u32 i = 0; i < kSlots; ++i) {
+                if (buffer[i]) vmaDestroyBuffer(instance.GetAllocator(), buffer[i], allocation[i]);
+                const VkBufferCreateInfo buffer_ci{.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = needed,
+                                                   .usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT};
+                const VmaAllocationCreateInfo alloc_ci{.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT |
+                                                                VMA_ALLOCATION_CREATE_MAPPED_BIT,
+                                                       .usage = VMA_MEMORY_USAGE_AUTO};
+                VmaAllocationInfo info{};
+                if (vmaCreateBuffer(instance.GetAllocator(), &buffer_ci, &alloc_ci, &buffer[i], &allocation[i], &info) != VK_SUCCESS) {
+                    std::fclose(file); file = nullptr; return;
+                }
+                mapped[i] = info.pMappedData;
+            }
+            size = needed;
+            queue.clear();
+        }
+        recorded_slot = frame % kSlots;
+        const vk::BufferImageCopy region{.imageSubresource = {vk::ImageAspectFlagBits::eColor, 0, 0, 1},
+                                         .imageExtent = {w, h, 1}};
+        cmdbuf.copyImageToBuffer(image, vk::ImageLayout::eTransferSrcOptimal, vk::Buffer{buffer[recorded_slot]}, region);
+        const vk::MemoryBarrier to_host{.srcAccessMask = vk::AccessFlagBits::eTransferWrite,
+                                        .dstAccessMask = vk::AccessFlagBits::eHostRead};
+        cmdbuf.pipelineBarrier(vk::PipelineStageFlagBits::eTransfer, vk::PipelineStageFlagBits::eHost, {}, to_host, {}, {});
+        width = w; height = h;
+        bgra = vk::to_string(format).starts_with("B8G8R8A8");
+        pending = true;
+    }
+    void Emit(const Instance& instance, const Entry& e) {
+        vmaInvalidateAllocation(instance.GetAllocator(), allocation[e.slot], 0, VK_WHOLE_SIZE);
+        const auto* px = static_cast<const u8*>(mapped[e.slot]);
+        u8 out[kW * kH];
+        for (u32 cy = 0; cy < kH; ++cy) {
+            for (u32 cx = 0; cx < kW; ++cx) {
+                const u32 x0 = cx * e.w / kW, x1 = (cx + 1) * e.w / kW, y0 = cy * e.h / kH, y1 = (cy + 1) * e.h / kH;
+                u64 sum = 0, n = 0;
+                for (u32 y = y0; y < y1; y += 2) {
+                    for (u32 x = x0; x < x1; x += 2) {
+                        const u8* p = px + (u64(y) * e.w + x) * 4;
+                        sum += (u32(p[0]) * 2 + u32(p[1]) * 5 + u32(p[2])) / 8;  // ~luma, channel order irrelevant enough
+                        ++n;
+                    }
+                }
+                out[cy * kW + cx] = u8(n ? sum / n : 0);
+            }
+        }
+        std::fwrite(&e.frame, 4, 1, file);
+        std::fwrite(out, 1, sizeof(out), file);
+    }
+    void Write(const Instance& instance, vk::Fence done) {
+        if (!file) return;
+        if (pending) {
+            pending = false;
+            queue.push_back({done, recorded_slot, frame, width, height});
+            ++frame;
+        }
+        const auto device = instance.GetDevice();
+        while (!queue.empty()) {
+            const Entry e = queue.front();
+            vk::Result r = device.getFenceStatus(e.fence);
+            if (r != vk::Result::eSuccess && queue.size() >= kSlots - 1) {
+                r = device.waitForFences(e.fence, true, 30'000'000);
+            }
+            if (r == vk::Result::eSuccess) {
+                Emit(instance, e);
+            } else if (queue.size() < kSlots - 1) {
+                break;
+            }
+            queue.erase(queue.begin());
+        }
+        if ((frame & 255) == 0) std::fflush(file);
+    }
+};
+LumaTap& Luma() {
+    static LumaTap tap;
+    return tap;
+}
 FrameShots& Shots() {
     static FrameShots shots;
     return shots;
@@ -714,11 +815,31 @@ Frame* Presenter::PrepareFrame(const Libraries::VideoOut::BufferAttributeGroup& 
     };
 
     draw_scheduler.EndRendering();
-    const auto cmdbuf = draw_scheduler.CommandBuffer();
-    cmdbuf.pipelineBarrier2(vk::DependencyInfo{
-        .imageMemoryBarrierCount = 1,
-        .pImageMemoryBarriers = &pre_barrier,
-    });
+    // tlg: TLG_PRESENT_DEFERRED (default on; 0: off): the frame's barriers and the FSR / post-process passes go through
+    // the recording thread like every other command, instead of this thread taking the command buffer
+    // directly, which drained the recording thread at every flip (the draw recording thread waited
+    // ~8% of its time) and made the flip's submission synchronous. Present() then waits until the
+    // frame's submission is queued (WaitSubmittedTick). Frame dumps keep the direct path.
+    static const bool present_deferred = [] {
+        const char* env = std::getenv("TLG_PRESENT_DEFERRED");
+        return !(env && *env == '0');
+    }();
+    const bool defer = present_deferred && !frame_dump && draw_scheduler.IsRecordingDeferred();
+    vk::CommandBuffer cmdbuf{};
+    if (defer) {
+        draw_scheduler.Record([pre_barrier](vk::CommandBuffer cb) {
+            cb.pipelineBarrier2(vk::DependencyInfo{
+                .imageMemoryBarrierCount = 1,
+                .pImageMemoryBarriers = &pre_barrier,
+            });
+        });
+    } else {
+        cmdbuf = draw_scheduler.CommandBuffer();
+        cmdbuf.pipelineBarrier2(vk::DependencyInfo{
+            .imageMemoryBarrierCount = 1,
+            .pImageMemoryBarriers = &pre_barrier,
+        });
+    }
 
     VideoCore::ImageViewInfo view_info{};
     view_info.format = GetFrameViewFormat(attribute.attrib.pixel_format);
@@ -749,7 +870,13 @@ Frame* Presenter::PrepareFrame(const Libraries::VideoOut::BufferAttributeGroup& 
             .image = display.image,
             .subresourceRange = {vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1},
         };
-        cmdbuf.pipelineBarrier2({.imageMemoryBarrierCount = 1, .pImageMemoryBarriers = &to_read});
+        if (defer) {
+            draw_scheduler.Record([to_read](vk::CommandBuffer cb) {
+                cb.pipelineBarrier2({.imageMemoryBarrierCount = 1, .pImageMemoryBarriers = &to_read});
+            });
+        } else {
+            cmdbuf.pipelineBarrier2({.imageMemoryBarrierCount = 1, .pImageMemoryBarriers = &to_read});
+        }
     } else {
         auto& image = texture_cache.GetImage(image_id);
         if (frame_dump) {
@@ -782,14 +909,25 @@ Frame* Presenter::PrepareFrame(const Libraries::VideoOut::BufferAttributeGroup& 
         fsr_settings.use_rcas &&
         TlgGraphics::FsrPassRuns(fsr_settings.enable, true, int(image_size.width), int(image_size.height),
                                   int(frame->width), int(frame->height));
-    image_view = fsr_pass.Render(cmdbuf, image_view, image_size, {frame->width, frame->height},
-                                 fsr_settings, frame->is_hdr);
-
     // Vulkan has no sRGB variant of the 10-bit format, so an A2R10G10B10Srgb buffer reaches
     // the post process pass still sRGB encoded and has to be decoded there instead.
     pp_settings.srgb_input =
         attribute.attrib.pixel_format == Libraries::VideoOut::PixelFormat::A2R10G10B10Srgb;
-    pp_pass.Render(cmdbuf, image_view, image_size, *frame, pp_settings);
+    draw_scheduler.InvalidatePushCache(); // tlg: the post-process pass pushes fragment constants
+    if (defer) {
+        // FSR and the post-process pass are only used here: on the recording thread, in order.
+        draw_scheduler.Record([this, frame, image_view, image_size, fsr = fsr_settings,
+                               pp = pp_settings](vk::CommandBuffer cb) {
+            const vk::ImageView view = fsr_pass.Render(cb, image_view, image_size,
+                                                       {frame->width, frame->height}, fsr,
+                                                       frame->is_hdr);
+            pp_pass.Render(cb, view, image_size, *frame, pp);
+        });
+    } else {
+        image_view = fsr_pass.Render(cmdbuf, image_view, image_size, {frame->width, frame->height},
+                                     fsr_settings, frame->is_hdr);
+        pp_pass.Render(cmdbuf, image_view, image_size, *frame, pp_settings);
+    }
     if (frame_dump) {
         // The presented image as the swapchain blit reads it (General after the pass).
         const vk::MemoryBarrier2 done{.srcStageMask = vk::PipelineStageFlagBits2::eAllCommands,
@@ -1095,6 +1233,8 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame)
         if (is_game_frame) {
             Shots().Record(instance, cmdbuf, frame->image, frame->width, frame->height,
                            swapchain.GetSurfaceFormat().format);
+            Luma().Record(instance, cmdbuf, frame->image, frame->width, frame->height,
+                          swapchain.GetSurfaceFormat().format);
         }
         // tlg: the settings menu / FPS counter over the frame, at display resolution.
         const bool overlay = TlgOverlay::Visible();
@@ -1151,11 +1291,17 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame)
 
     SubmitInfo info{};
     info.AddWait(swapchain.GetImageAcquiredSemaphore());
+    // tlg: the frame's own submission may still be queued on the recording thread
+    // (TLG_PRESENT_DEFERRED / asynchronous submits): never queue the wait before its signal.
+    if (frame->ready_semaphore == draw_scheduler.GetWorkSemaphore()->Handle()) {
+        draw_scheduler.WaitSubmittedTick(frame->ready_tick);
+    }
     info.AddWait(frame->ready_semaphore, frame->ready_tick);
     info.AddSignal(swapchain.GetPresentReadySemaphore());
     info.AddSignal(frame->present_done);
     scheduler.Flush(info);
     Shots().Write(instance, frame->present_done);
+    Luma().Write(instance, frame->present_done);
 
     // Present to swapchain.
     bool recreate = false;

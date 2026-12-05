@@ -91,6 +91,10 @@ __attribute__((constructor)) static void reserve_tcb_key(void) {
     }
     while (n) pthread_key_delete(spare[--n]);
 }
+#if defined(__aarch64__)
+void native_set_tls(void *base); /* static recompilation runtime: the context's fs_base */
+static void set_gs(void *base) { native_set_tls(base); }
+#else
 static void set_gs(void *base) {
     void *check=NULL;
     if (tcb_key_reserved && !pthread_setspecific(TCB_KEY,base))
@@ -101,6 +105,7 @@ static void set_gs(void *base) {
         exit(21);
     }
 }
+#endif
 #define tls_block_alloc(size) aligned_alloc(64,size)
 #else
 static void set_gs(void *base) {
@@ -518,7 +523,9 @@ static void *host_start(void *p) {
      * ISS turns on flush-to-zero (MXCSR bit 15) in a thread, then creates its job workers
      * from it; without the bit there, denormals reach divisions in the particle/light code
      * (overexposed fire and smoke, flickering headlights, Windows only). */
+#if defined(__x86_64__)
     __asm__ volatile("ldmxcsr %0\n\tfldcw %1" : : "m"(t->fp_mxcsr), "m"(t->fp_x87cw));
+#endif
     set_host_name(t->name);
     apply_prio(t->os_tid,t->attr.prio); /* the priority is ours now; the creator had no host tid */
 #ifdef __APPLE__
@@ -543,7 +550,9 @@ static int32_t create(GuestThread **out,ThreadAttr **attr_slot,GuestEntry entry,
     if (!t) return ERR(12);
     if (a) { t->attr=*a; t->attr.next=NULL; }
     t->entry=entry; t->argument=argument; t->detached=t->attr.detached;
+#if defined(__x86_64__)
     __asm__ volatile("stmxcsr %0\n\tfnstcw %1" : "=m"(t->fp_mxcsr), "=m"(t->fp_x87cw));
+#endif
     snprintf(t->name,sizeof(t->name),"%s",name ? name : "guest");
     pthread_attr_t host;
     pthread_attr_init(&host);
