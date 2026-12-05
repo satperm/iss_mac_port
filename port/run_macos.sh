@@ -206,11 +206,15 @@ if [[ ${ISS_NATIVE:-1} != 0 && $(uname -m) == arm64 && -x $native_host && -f $na
         export MVK_CONFIG_VK_SEMAPHORE_SUPPORT_STYLE=${MVK_CONFIG_VK_SEMAPHORE_SUPPORT_STYLE:-0} MVK_TLG_CONCURRENT_DISPATCH=1
         export TLG_ACB_QUEUE=${ISS_NATIVE_ACB_QUEUE:-0} TLG_FRAMES_COPY=${TLG_FRAMES_COPY:-0} TLG_PARTICLES_HALF_PAIR=${TLG_PARTICLES_HALF_PAIR:-1}
         export TLG_ACB_FRAME_SYNC=${TLG_ACB_FRAME_SYNC:-1} TLG_PARTICLE_JOIN=${TLG_PARTICLE_JOIN:-1}
-        # The game's GPU memory shared with the GPU in one Vulkan buffer (5.3 GB); Macs with 8 GB allocate at most
-        # 4 GiB in one piece (VK_ERROR_OUT_OF_DEVICE_MEMORY on an M1 Air): there the first 4 GiB, the rest copied.
-        unified_size=0x13bff0000
-        (( $(sysctl -n hw.memsize) <= 8 * 1073741824 )) && unified_size=0x100000000
-        export TLG_UNIFIED_MEMORY=1 TLG_UNIFIED_RANGE=${TLG_UNIFIED_RANGE:-0x8800000000:$unified_size} TLG_GUEST_GPU_BASE=0x8800000000
+        # The game's GPU memory shared with the GPU in one Vulkan buffer (5.3 GB). Macs with 8 GB allocate at most
+        # 4 GiB in one piece (M1 Air: VK_ERROR_OUT_OF_DEVICE_MEMORY), and a smaller range lets GPU buffers cross its
+        # end (GetArena assertion): there the game's memory is copied instead (Seattle on an M3 Max 77 vs 100 FPS).
+        if (( $(sysctl -n hw.memsize) <= 8 * 1073741824 )); then
+            export TLG_UNIFIED_MEMORY=${ISS_NATIVE_UNIFIED:-0}
+        else
+            export TLG_UNIFIED_MEMORY=${ISS_NATIVE_UNIFIED:-1}
+        fi
+        export TLG_UNIFIED_RANGE=${TLG_UNIFIED_RANGE:-0x8800000000:0x13bff0000} TLG_GUEST_GPU_BASE=0x8800000000
         exec "$native_host" "$out/boot-linked.bin" --app0 "$game" --user "${TLG_USER_DIR:-$data/user}" \
             --content-profile "$out/content.bin"
     fi
