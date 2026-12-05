@@ -193,7 +193,11 @@ fi
 native_host=${ISS_NATIVE_HOST:-out/native/iss-native}
 [[ -z ${ISS_NATIVE_HOST:-} && -x ../../MacOS/iss-native ]] && native_host=../../MacOS/iss-native   # inside ISS.app
 native_kit=${ISS_NATIVE_KIT:-out/native-kit}
-if [[ ${ISS_NATIVE:-1} != 0 && $(uname -m) == arm64 && -x $native_host && -f $native_kit/build_from_game.sh ]]; then
+# Macs with 8 GB: Metal buffers are at most 4 GiB there and the GPU buffer cache cannot spread the game's 5 GB of
+# GPU memory over several (buffer_cache GetArena assertion on an M1 Air): Rosetta until it can. ISS_NATIVE=1 forces it.
+native_default=1
+(( $(sysctl -n hw.memsize) <= 8 * 1073741824 )) && native_default=0
+if [[ ${ISS_NATIVE:-$native_default} != 0 && $(uname -m) == arm64 && -x $native_host && -f $native_kit/build_from_game.sh ]]; then
     native_key=$( { shasum -a 256 "$out/boot-linked.bin" | cut -d' ' -f1
                     cat "$native_kit"/bin/* "$native_kit"/tables/* "$native_kit/build_from_game.sh" "$native_host" | shasum -a 256; } |
                   shasum -a 256 | cut -c1-16)
