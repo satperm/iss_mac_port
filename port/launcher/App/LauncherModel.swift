@@ -115,6 +115,15 @@ final class LauncherModel: ObservableObject {
             try fm.createDirectory(at: user, withIntermediateDirectories: true)
             try? fm.removeItem(at: savedata)
             try fm.copyItem(at: save, to: savedata)
+            // The save is the EU version's (CUSA00004); the USA version (CUSA00223, the same 1.07 eboot)
+            // looks for its own folder: give each title ID the save the other has.
+            let slot = savedata.appendingPathComponent("1")
+            for (from, to) in [("CUSA00004", "CUSA00223"), ("CUSA00223", "CUSA00004")] {
+                let src = slot.appendingPathComponent(from), dst = slot.appendingPathComponent(to)
+                if fm.fileExists(atPath: src.path), !fm.fileExists(atPath: dst.path) {
+                    try fm.copyItem(at: src, to: dst)
+                }
+            }
             let cache = user.appendingPathComponent("cache")
             let shared = (env["TLG_USER_DIR"].map { URL(fileURLWithPath: $0) }
                           ?? layout.data.appendingPathComponent("user")).appendingPathComponent("cache")
