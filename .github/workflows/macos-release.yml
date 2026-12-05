@@ -75,4 +75,10 @@ jobs:
 
           See the README for setup and known issues.
           NOTES
-          gh release upload "$GITHUB_REF_NAME" "$ZIP" --clobber
+          # A release that already has an app (the native build, packaged locally: CI does not build its parts
+          # yet) keeps it; CI's zip would replace it with one that runs under Rosetta only.
+          if gh release view "$GITHUB_REF_NAME" --json assets --jq '.assets[].name' | grep -q '\.zip$'; then
+              echo "The release already has an app: not replacing it."
+              exit 0
+          fi
+          gh release upload "$GITHUB_REF_NAME" "$ZIP"
