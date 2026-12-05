@@ -133,6 +133,12 @@ static int game_main(int argc, char **argv) {
         const char *sc = getenv("TLG_RENDER_SCALE");
         if (sc && *sc) { char *e = NULL; long v = strtol(sc, &e, 10);
             if (e && !*e && v >= 25 && v < 100) { if (!nc.output) { nc.output = 1; nc.percent = (int)v; } else if (nc.percent == 100) nc.percent = (int)v; } }
+        /* TLG_BENCH_HALF_SCALE=1 (the launcher's Detailed benchmark, second run): half the render size, as probe.c */
+        const char *half = getenv("TLG_BENCH_HALF_SCALE");
+        if (half && half[0] == '1') {
+            if (nc.output) nc.percent = nc.percent / 2 < 25 ? 25 : nc.percent / 2;
+            else { nc.output = 1; nc.percent = 50; }
+        }
         if (valid && nc.output) {
             IssNativePlan plan; char sfo[4096], id[32] = "", ver[32] = "";
             snprintf(sfo, sizeof(sfo), "%s/sce_sys/param.sfo", app0 ? app0 : ".");
