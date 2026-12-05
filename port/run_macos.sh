@@ -152,9 +152,9 @@ TLG_PARTICLES=${TLG_PARTICLES:-shared}
 case $TLG_PARTICLES in
     shared)
         export TLG_UNIFIED_MEMORY=${TLG_UNIFIED_MEMORY:-1}
-        # Macs with 8 GB: Metal buffers are at most 4 GiB, so the zero-copy range is the first 4 GiB of the game's GPU
-        # memory (its per-frame heap at 0x7048000000 included); the rest goes through arenas made on demand.
-        (( $(sysctl -n hw.memsize) <= 8 * 1073741824 )) && export TLG_UNIFIED_RANGE=${TLG_UNIFIED_RANGE:-0x7000000000:0x100000000}
+        # Macs with 8 GB: Metal buffers are at most 4 GiB, so the zero-copy range is the game's GPU memory from
+        # +1 GiB to its end (per-frame heap at 0x7048000000 and the large buffers up to +4.1 GiB); the first GiB goes through arenas.
+        (( $(sysctl -n hw.memsize) <= 8 * 1073741824 )) && export TLG_UNIFIED_RANGE=${TLG_UNIFIED_RANGE:-0x7040000000:0xfbff0000}
         # The late particle read is what lets the game see its GPU particles (smoke, rain,
         # sparks). It lost the device in the burning building before 2026-10-31; with that day's
         # fixes: no hang in 240 s there, smoke/rain/neon back, bridge clean.
@@ -211,10 +211,10 @@ if [[ ${ISS_NATIVE:-$native_default} != 0 && $(uname -m) == arm64 && -x $native_
         export TLG_ACB_QUEUE=${ISS_NATIVE_ACB_QUEUE:-0} TLG_FRAMES_COPY=${TLG_FRAMES_COPY:-0} TLG_PARTICLES_HALF_PAIR=${TLG_PARTICLES_HALF_PAIR:-1}
         export TLG_ACB_FRAME_SYNC=${TLG_ACB_FRAME_SYNC:-1} TLG_PARTICLE_JOIN=${TLG_PARTICLE_JOIN:-1}
         # The game's GPU memory shared with the GPU in one Vulkan buffer (5.3 GB); Macs with 8 GB allocate at most 4 GiB
-        # in one piece: there the first 4 GiB, the rest through arenas made on demand and merged (buffer_cache GetArena).
-        unified_size=0x13bff0000
-        (( $(sysctl -n hw.memsize) <= 8 * 1073741824 )) && unified_size=0x100000000
-        export TLG_UNIFIED_MEMORY=${ISS_NATIVE_UNIFIED:-1} TLG_UNIFIED_RANGE=${ISS_NATIVE_UNIFIED_RANGE:-0x8800000000:$unified_size}
+        # in one piece: there from +1 GiB to the end (the large buffers reach +4.1 GiB), the first GiB through arenas.
+        unified_range=0x8800000000:0x13bff0000
+        (( $(sysctl -n hw.memsize) <= 8 * 1073741824 )) && unified_range=0x8840000000:0xfbff0000
+        export TLG_UNIFIED_MEMORY=${ISS_NATIVE_UNIFIED:-1} TLG_UNIFIED_RANGE=${ISS_NATIVE_UNIFIED_RANGE:-$unified_range}
         export TLG_GUEST_GPU_BASE=0x8800000000
         exec "$native_host" "$out/boot-linked.bin" --app0 "$game" --user "${TLG_USER_DIR:-$data/user}" \
             --content-profile "$out/content.bin"
