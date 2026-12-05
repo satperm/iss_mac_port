@@ -148,11 +148,30 @@ final class LauncherModel: ObservableObject {
         for (k, v) in extra { environment[k] = v }
         play(extra: environment)
         guard running else { benchmarking = false; detailedPhase = nil; return false }
-        let timer = DispatchWorkItem { [weak self] in self?.stop() }
-        benchmarkTimer = timer
-        DispatchQueue.main.asyncAfter(deadline: .now() + duration, execute: timer)
+        armBenchmarkTimer(after: duration, duration: duration)
         return true
     }
+
+    /// Stops the benchmark game after `delay`, unless the native game is still being built then (the first start
+    /// of a new version builds before the game runs): then it checks again every 10 s and gives the game the full
+    /// `duration` once the build is over (test 9 stopped the build after 90 s).
+    private func armBenchmarkTimer(after delay: TimeInterval, duration: TimeInterval) {
+        let timer = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            if NativeStatus.buildingNow() {
+                self.armBenchmarkTimer(after: 10, duration: duration)
+                self.benchmarkWaitedForBuild = true
+            } else if self.benchmarkWaitedForBuild {
+                self.benchmarkWaitedForBuild = false
+                self.armBenchmarkTimer(after: duration, duration: duration)
+            } else {
+                _ = self.stop()
+            }
+        }
+        benchmarkTimer = timer
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: timer)
+    }
+    private var benchmarkWaitedForBuild = false
 
     // MARK: Detailed benchmark (Model/DetailedBenchmark.swift)
 
@@ -176,7 +195,7 @@ final class LauncherModel: ObservableObject {
 
     private func finishDetailedPhase() {
         benchmarkTimer?.cancel()
-        benchmarkTimer = nil
+        benchmarkTimer = nil; benchmarkWaitedForBuild = false
         let text = sessionLog.flatMap { try? String(contentsOf: $0, encoding: .utf8) } ?? ""
         if detailedPhase == 1 {
             guard let full = DetailedBenchmark.phase(log: text, measured: DetailedBenchmark.phase1Measured,
@@ -231,7 +250,7 @@ final class LauncherModel: ObservableObject {
     private func finishBenchmark() {
         if detailedPhase != nil { finishDetailedPhase(); return }
         benchmarkTimer?.cancel()
-        benchmarkTimer = nil
+        benchmarkTimer = nil; benchmarkWaitedForBuild = false
         benchmarking = false
         guard let url = sessionLog, let text = try? String(contentsOf: url, encoding: .utf8),
               let result = Benchmark.result(log: text) else {

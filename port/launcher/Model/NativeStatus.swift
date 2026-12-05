@@ -19,7 +19,7 @@ enum NativeStatus: Equatable {
     }
 
     static func current(cache: URL = FileManager.default.homeDirectoryForCurrentUser
-                            .appendingPathComponent("Library/Caches/ISS-Native")) -> NativeStatus? {
+                            .appendingPathComponent("Library/Caches/ISS-Native"), now: Date = Date()) -> NativeStatus? {
         let fm = FileManager.default
         guard let dirs = try? fm.contentsOfDirectory(at: cache, includingPropertiesForKeys: [.contentModificationDateKey]),
               let dir = dirs.max(by: {
@@ -30,13 +30,32 @@ enum NativeStatus: Equatable {
         let logURL = dir.appendingPathComponent("build.log")
         guard let log = try? String(contentsOf: logURL, encoding: .utf8) else { return nil }
         let status = parse(log)
+        // A build that was stopped (the game quit while building) leaves its log behind: not building any more.
+        if case .building = status, stale(logURL, now: now) { return nil }
         // Time left from the rate so far (the log is created when the build starts).
         if case .building(let p?, _) = status, p >= 5,
            let started = try? logURL.resourceValues(forKeys: [.creationDateKey]).creationDate {
-            let elapsed = Date().timeIntervalSince(started)
+            let elapsed = now.timeIntervalSince(started)
             return .building(percent: p, minutesLeft: Int((elapsed * Double(100 - p) / Double(p) / 60).rounded(.up)))
         }
         return status
+    }
+
+    /// The build writes a line at least every 5 s while compiling; its silent steps (images, lift) take under a
+    /// minute even on an M1 Air.
+    static let staleAfter: TimeInterval = 90
+
+    static func stale(_ log: URL, now: Date = Date()) -> Bool {
+        guard let modified = try? log.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
+        else { return true }
+        return now.timeIntervalSince(modified) > staleAfter
+    }
+
+    /// A native build is running now (the launcher's benchmark waits for it).
+    static func buildingNow(cache: URL = FileManager.default.homeDirectoryForCurrentUser
+                                .appendingPathComponent("Library/Caches/ISS-Native")) -> Bool {
+        if case .building = current(cache: cache) { return true }
+        return false
     }
 
     static func parse(_ log: String) -> NativeStatus {

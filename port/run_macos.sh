@@ -225,9 +225,21 @@ if [[ ${ISS_NATIVE:-$native_default} != 0 && $(uname -m) == arm64 && -x $native_
         perf=$(sysctl -n hw.perflevel0.physicalcpu 2>/dev/null || echo 4); jobs=$perf
         mem_gb=$(( $(sysctl -n hw.memsize) / 1073741824 )); (( mem_gb <= 16 && jobs > 4 )) && jobs=4; (( mem_gb <= 8 )) && jobs=2
         echo "Native: first start: building the native game for this Mac ($jobs jobs, a few minutes, once)"
-        if env HOST="$PWD/$native_host" NATIVE="$PWD/$native_kit" \
-             bash "$native_kit/build_from_game.sh" "$out/boot-linked.bin" "$native_cache/work" "$jobs" > "$native_cache/build.log" 2>&1 &&
-           mv -f "$native_cache/work/liblifted.dylib" "$native_cache/liblifted.dylib"; then
+        # A build left running by an older launcher (it stopped this script, not the build) would compete: end it.
+        [[ -f $native_cache/build.pid ]] && kill -TERM -- "-$(cat "$native_cache/build.pid")" 2>/dev/null
+        # A new log (its creation date is the launcher's start time for "time left"); the build in its own process
+        # group (set -m), ended with this script when the launcher stops the game (benchmark timer, Stop, quit).
+        rm -f "$native_cache/build.log"
+        set -m
+        env HOST="$PWD/$native_host" NATIVE="$PWD/$native_kit" \
+            bash "$native_kit/build_from_game.sh" "$out/boot-linked.bin" "$native_cache/work" "$jobs" > "$native_cache/build.log" 2>&1 &
+        build_pid=$!
+        set +m
+        echo "$build_pid" > "$native_cache/build.pid"
+        trap 'kill -TERM -- "-$build_pid" 2>/dev/null; rm -f "$native_cache/build.pid"; exit 143' TERM INT HUP
+        wait "$build_pid"; build_status=$?
+        trap - TERM INT HUP; rm -f "$native_cache/build.pid"
+        if (( build_status == 0 )) && mv -f "$native_cache/work/liblifted.dylib" "$native_cache/liblifted.dylib"; then
             rm -rf "${native_cache:?}/work"
             echo "Native: build done"
             exec /bin/bash "$0" "$@"   # start again: now the native build runs
