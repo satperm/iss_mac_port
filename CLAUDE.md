@@ -1169,8 +1169,9 @@ Instruments (Shader Timeline option) for per-shader cost.
   data) never applied in 0.3.0, and the code parts were frozen at the first build. Host now runs iss_perf_patches
   at start; run_macos.sh keys the native cache on the code-changing perf env (non-default values only). Truck 1080p:
   Original 105, Lowest 120 (display cap). Last three cache builds kept.
-- Rosetta: today's x86 build is -1.2% vs the 0.3.0 one (truck 83.2 vs 84.2, three A/Bs); not the per-thread memcpy
-  counter of 4330db7 (reverted test: same). Releases keep the 0.3.0 x86 binaries until bisected.
+- Rosetta: today's x86 build is -1.2% vs the 0.3.0 one (truck 83.2 vs 84.2, three A/Bs). It is tlg-probe alone
+  (new probe + old x86 lib/host: -0.8%), not the memcpy counter nor runtime_mutex.c (old file: no better); same
+  clang/SDK/ld: likely code layout. Releases keep the 0.3.0 x86 binaries.
 - MetalFX costs ~1.6 ms at 4K output (4K 50%: off 103.3, MetalFX 88.8). The M1 8 GB drop (30 -> 12.75 at 50%) is
   far more than that: memory pressure; keep "no MetalFX on 8 GB".
 - KosmicKrisp arm64 (Mesa 26.2.5) in the native build: external_memory_host yes (zero-copy works), no metal_objects
