@@ -241,7 +241,8 @@ if [[ ${ISS_NATIVE:-$native_default} != 0 && $(uname -m) == arm64 && -x $native_
         # group (set -m), ended with this script when the launcher stops the game (benchmark timer, Stop, quit).
         rm -f "$native_cache/build.log"
         set -m
-        env HOST="$PWD/$native_host" NATIVE="$PWD/$native_kit" \
+        abs() { [[ $1 == /* ]] && echo "$1" || echo "$PWD/$1"; }   # ISS_NATIVE_HOST / ISS_NATIVE_KIT may be absolute
+        env HOST="$(abs "$native_host")" NATIVE="$(abs "$native_kit")" \
             bash "$native_kit/build_from_game.sh" "$out/boot-linked.bin" "$native_cache/work" "$jobs" > "$native_cache/build.log" 2>&1 &
         build_pid=$!
         set +m

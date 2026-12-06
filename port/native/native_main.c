@@ -138,10 +138,10 @@ static int game_main(int argc, char **argv) {
         }
         memcpy(image + rel[i].target, &value, 8);
     }
-    /* The launcher's quality preset and shadow detail (TLG_PERF_MODE, TLG_SHADOW_CASCADES) are data (the game's
-     * quality ladder row) the lifted code reads at run time: patch them here, as probe.c does. Their code bytes were
-     * already patched into the lifted build (build_from_game.sh; run_macos.sh keys the cache on them). */
-    if (native_gpu_enabled) iss_perf_patches(image, size);
+    /* The launcher's quality preset and shadow detail (TLG_PERF_MODE, TLG_SHADOW_CASCADES) are partly data (the game's
+     * quality ladder row) the lifted code reads at run time: write that here. Their code parts are already in the
+     * lifted build (build_from_game.sh runs prepatch; run_macos.sh keys the cache on the settings that change code). */
+    if (native_gpu_enabled) iss_perf_data_patches(image, size);
     {   /* Native resolution (probe.c install_iss_native_resolution): ini iss_native_output/percent,
          * TLG_NATIVE_OUTPUT, TLG_RENDER_SCALE; the lifted variant functions read the patched sites live. */
         const char *cp = getenv("TLG_CONFIG"); FILE *cf = fopen(cp && *cp ? cp : "tlg.ini", "r");
