@@ -17,6 +17,11 @@ typedef struct {
 } TlgGpuConfig;
 /* Registers kernel event queues (needed with or without graphics). */
 void tlggpu_register_kernel(void);
+/* Waits up to timeout_ms for the GPU to finish the work already submitted (no-op without a local
+ * presenter, e.g. split mode). Call before _exit: on 2026-12-06 a process that exited with GPU work in
+ * flight left an M3 Max's GPU wedged (IOGPUFamily "Cmd queue ... timed out", WindowServer hung).
+ * Returns 1 when the GPU went idle in time. */
+int tlggpu_quiesce(unsigned timeout_ms);
 /* Creates window, Vulkan device, presenter and GPU command processor. */
 int tlggpu_init(const TlgGpuConfig *config);
 /* ---- Two-process split (docs/macos/GPU_PROCESS_PLAN.md, M3; shared block: host/tlggpu_shared.h) ----

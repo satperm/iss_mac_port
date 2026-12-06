@@ -19,7 +19,9 @@ int main(int argc, char **argv) {
     {   /* probe.c install_iss_install_gate (Black city fix, default on): xor eax,eax at 0x3c3bf5 */
         static const unsigned char before[] = {0x66,0x41,0x8b,0x46,0x24, 0x66,0xc1,0xf8,0x08, 0x98};
         static const unsigned char after[] = {0x31, 0xc0, 0x0f, 0x1f, 0x00};
-        if (!memcmp(img + 0x3c3bf0, before, sizeof(before))) { memcpy(img + 0x3c3bf0 + 5, after, sizeof(after)); puts("Black city fix applied"); }
+        const char *gate = getenv("ISS_INSTALL_GATE_FIX"); /* iss_wanted_gate.h: only "all"/"1" patches the code */
+        if (!gate || !*gate || !strcmp(gate, "wanted") || !strcmp(gate, "0")) puts("Black city fix: narrow mode (no code patch)");
+        else if (!memcmp(img + 0x3c3bf0, before, sizeof(before))) { memcpy(img + 0x3c3bf0 + 5, after, sizeof(after)); puts("Black city fix applied"); }
         else puts("Black city fix: code differs");
     }
     f = fopen(argv[2], "wb"); fwrite(img, 1, (size_t)n, f); fclose(f);

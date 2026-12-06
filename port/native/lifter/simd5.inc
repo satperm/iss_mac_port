@@ -555,7 +555,7 @@ static int emit_simd(const Insn *x) {
         fprintf(out, "      memset(R, 0, 16); for (int i = 0; i < %d; ++i) { uint64_t v = 0; memcpy(&v, (const uint8_t *)A + i * %d, %d); memcpy((uint8_t *)R + i * %d, &v, %d); }\n", cnt, sw, sw, dw, dw);
         vstore_reg(x, 0, 4); break;
     }
-    case ZYDIS_MNEMONIC_VSTMXCSR: fprintf(out, "      R[0] = 0x1f80u;\n"); vstore_mem(x, 0, 4); break;
+    case ZYDIS_MNEMONIC_VSTMXCSR: fprintf(out, "      R[0] = rt_stmxcsr();\n"); vstore_mem(x, 0, 4); break;
     case ZYDIS_MNEMONIC_VCVTPH2PS: vload(x, 1, "A", L / 2);
         fprintf(out, "      for (int i = 0; i < %d; ++i) { uint16_t h; memcpy(&h, (const uint8_t *)A + 2 * i, 2); R[i] = XH2F(h); }\n", L);
         vstore_reg(x, 0, L); break;
@@ -667,7 +667,8 @@ static int emit_simd(const Insn *x) {
         fprintf(out, "      { const uint32_t *src[4] = {A, A + 4, B, B + 4}; for (int h = 0; h < 2; ++h) { unsigned c4 = (0x%llxu >> (4 * h)) & 0xf;\n"
                      "        if (c4 & 8) memset(&R[4 * h], 0, 16); else memcpy(&R[4 * h], src[c4 & 3], 16); } }\n", (unsigned long long)imm);
         vstore_reg(x, 0, 8); break;
-    case ZYDIS_MNEMONIC_VLDMXCSR: break; /* rounding/DAZ/FTZ are not modelled: the game keeps the default */
+    case ZYDIS_MNEMONIC_VLDMXCSR: { char a[200]; addr_expr(x, &o[0], a, sizeof(a)); /* FTZ/DAZ and rounding -> FPCR (rt_arm64.c) */
+        fprintf(out, "      rt_ldmxcsr(*(volatile uint32_t *)(uintptr_t)%s);\n", a); break; }
     case ZYDIS_MNEMONIC_VDPPD: vload(x, 1, "A", 4); vload(x, 2, "B", 4);
         fprintf(out, "      { uint64_t a0, a1, b0, b1, p0 = 0, p1 = 0, s; memcpy(&a0, A, 8); memcpy(&a1, &A[2], 8); memcpy(&b0, B, 8); memcpy(&b1, &B[2], 8);\n"
                      "        if (0x%llxu & 0x10) p0 = XOPD(a0, b0, *); if (0x%llxu & 0x20) p1 = XOPD(a1, b1, *); s = XOPD(p0, p1, +);\n"

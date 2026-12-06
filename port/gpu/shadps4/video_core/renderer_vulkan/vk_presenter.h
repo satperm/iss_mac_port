@@ -105,6 +105,14 @@ public:
     /// tlg: a black frame with the loading screen (TlgOverlay::SetLoading) only.
     void PresentLoadingFrame();
     Frame* PrepareLastFrame();
+    /// tlg: waits until the device's queues have finished their work (tlggpu_quiesce, before an
+    /// _Exit). Throws nothing: an error just ends the wait.
+    void WaitGpuIdle() {
+        try {
+            (void)instance.GetDevice().waitIdle();
+        } catch (...) {
+        }
+    }
 
 private:
     Frame* GetRenderFrame();

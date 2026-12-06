@@ -10,10 +10,12 @@
 #include <sys/mman.h>
 #include <unistd.h>
 #include <pthread.h>
+#include <signal.h>
 #include <CoreFoundation/CoreFoundation.h>
 #include "tlggpu.h"
 #include "iss_native_resolution.h"
 #include "iss_perf_patches.h"
+#include "iss_wanted_gate.h"
 unsigned char g_variant_native; /* lifted variants of the native-resolution functions */
 
 extern uint64_t g_ib, g_isize, g_unres_base, g_unres_count;
@@ -55,7 +57,19 @@ static void guest_exit(void) { puts("Native: process finalizer callback reached"
 static void *timeout_thread(void *arg) {
     sleep((unsigned)(uintptr_t)arg);
     puts("STOP: timeout (--timeout)"); fflush(stdout);
+    tlggpu_quiesce(2000); /* an _exit with GPU work in flight wedged the GPU once (2026-12-06) */
     _exit(142);
+}
+
+/* SIGTERM (the launcher's Stop, a test harness): blocked in every thread from the start of main and
+ * taken here (not by SDL's handler), so the GPU can finish before the process ends. A second SIGTERM while waiting changes
+ * nothing; SIGKILL still ends it at once. */
+static void *sigterm_thread(void *arg) {
+    sigset_t *set = arg; int sig = 0;
+    if (sigwait(set, &sig)) return NULL;
+    puts("STOP: terminated (SIGTERM)"); fflush(stdout);
+    tlggpu_quiesce(2000);
+    _exit(0); /* as before, when SDL turned SIGTERM into a window close */
 }
 
 static int main_argc; static char **main_argv;
@@ -169,6 +183,17 @@ static int game_main(int argc, char **argv) {
             } else printf("Native rendering: refused (title %s version %s)\n", id, ver);
         }
     }
+    {   /* Black city fix, narrow mode (iss_wanted_gate.h; the code patch is prepatch's, only with ISS_INSTALL_GATE_FIX=all) */
+        static const unsigned char gate_code[] = {0x66,0x41,0x8b,0x46,0x24, 0x66,0xc1,0xf8,0x08, 0x98};
+        char sfo[4096], id[32] = "";
+        snprintf(sfo, sizeof(sfo), "%s/sce_sys/param.sfo", app0 ? app0 : ".");
+        sfo_value(sfo, "TITLE_ID", id, sizeof(id), NULL);
+        if (native_gpu_enabled && iss_install_gate_mode() == 2 && (!strcmp(id, "CUSA00223") || !strcmp(id, "CUSA00004")) &&
+            size > 0x3c3bf0 + sizeof(gate_code) && !memcmp(image + 0x3c3bf0, gate_code, sizeof(gate_code))) {
+            iss_wanted_gate_start(image);
+            puts("Black city fix: the wanted time of day's section only");
+        }
+    }
     {   /* Temporal upscaling hooks (probe.c install_iss_temporal): TLG_ISS_TEMPORAL=1 or iss_temporal=1 in the ini */
         int want = 0; const char *te = getenv("TLG_ISS_TEMPORAL");
         if (te && *te) want = te[0] == '1' && !te[1];
@@ -233,6 +258,11 @@ int main(int argc, char **argv) {
     setvbuf(stdout, NULL, _IONBF, 0);
     main_argc = argc; main_argv = argv;
     runtime_memory_reserve(); /* before SDL/MoltenVK map anything */
+    static sigset_t term_set;
+    sigemptyset(&term_set); sigaddset(&term_set, SIGTERM);
+    pthread_t term_thread;
+    if (!pthread_sigmask(SIG_BLOCK, &term_set, NULL) && !pthread_create(&term_thread, NULL, sigterm_thread, &term_set))
+        pthread_detach(term_thread);
     pthread_attr_t attr; pthread_t thread;
     pthread_attr_init(&attr); pthread_attr_setstacksize(&attr, 64u << 20);
     if (pthread_create(&thread, &attr, game_thread, NULL)) return 1;

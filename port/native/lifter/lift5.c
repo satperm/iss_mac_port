@@ -806,7 +806,7 @@ static int emit_runtime_insn(const Insn *x, const Insn *xs, int n) {
     case ZYDIS_MNEMONIC_SAHF: fprintf(out, "    { unsigned h = (unsigned)(c->rax >> 8); sf = (h >> 7) & 1; zf = (h >> 6) & 1; pf = (h >> 2) & 1; cf = h & 1; }\n"); return 1;
     case ZYDIS_MNEMONIC_CMC: fprintf(out, "    cf = !cf;\n"); return 1;
     case ZYDIS_MNEMONIC_LAHF: fprintf(out, "    c->rax = (c->rax & ~0xff00ull) | ((uint64_t)((sf << 7) | (zf << 6) | (pf << 2) | 2 | cf) << 8);\n"); return 1;
-    case ZYDIS_MNEMONIC_LDMXCSR: return 1;
+    case ZYDIS_MNEMONIC_LDMXCSR: addr_expr(x, &o[0], ad, sizeof(ad)); fprintf(out, "    rt_ldmxcsr(*(volatile uint32_t *)(uintptr_t)%s);\n", ad); return 1;
     case ZYDIS_MNEMONIC_CVTSD2SI: case ZYDIS_MNEMONIC_CVTTSD2SI: case ZYDIS_MNEMONIC_CVTSS2SI: case ZYDIS_MNEMONIC_CVTTSS2SI: {
         const int dbl = in->mnemonic == ZYDIS_MNEMONIC_CVTSD2SI || in->mnemonic == ZYDIS_MNEMONIC_CVTTSD2SI;
         const int tr = in->mnemonic == ZYDIS_MNEMONIC_CVTTSD2SI || in->mnemonic == ZYDIS_MNEMONIC_CVTTSS2SI;
@@ -826,7 +826,7 @@ static int emit_runtime_insn(const Insn *x, const Insn *xs, int n) {
             else fprintf(out, "    memcpy(c->v[%d], c->v[%d], %d);\n", vreg(o[0].reg.value), vreg(o[1].reg.value), w); /* legacy SSE: the rest stays */
         }
         return 1;
-    case ZYDIS_MNEMONIC_STMXCSR: addr_expr(x, &o[0], ad, sizeof(ad)); fprintf(out, "    *(volatile uint32_t *)(uintptr_t)%s = 0x1f80u;\n", ad); return 1;
+    case ZYDIS_MNEMONIC_STMXCSR: addr_expr(x, &o[0], ad, sizeof(ad)); fprintf(out, "    *(volatile uint32_t *)(uintptr_t)%s = rt_stmxcsr();\n", ad); return 1;
     case ZYDIS_MNEMONIC_FNSTCW: addr_expr(x, &o[0], ad, sizeof(ad)); fprintf(out, "    *(volatile uint16_t *)(uintptr_t)%s = 0x037f;\n", ad); return 1;
     case ZYDIS_MNEMONIC_CMPXCHG16B: addr_expr(x, &o[0], ad, sizeof(ad));
         fprintf(out, "    { unsigned __int128 e = ((unsigned __int128)c->rdx << 64) | c->rax, d = ((unsigned __int128)c->rcx << 64) | c->rbx;\n"
