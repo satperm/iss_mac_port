@@ -1,0 +1,95 @@
+diff --git a/MoltenVK/MoltenVK/GPUObjects/MVKPipeline.mm b/MoltenVK/MoltenVK/GPUObjects/MVKPipeline.mm
+index e30b21a..078d30a 100644
+--- a/MoltenVK/MoltenVK/GPUObjects/MVKPipeline.mm
++++ b/MoltenVK/MoltenVK/GPUObjects/MVKPipeline.mm
+@@ -2587,12 +2587,50 @@ MVKShaderLibrary* MVKPipelineCache::getShaderLibrary(SPIRVToMSLConversionConfigu
+ 													 MVKPipeline* pipeline,
+ 													 VkPipelineCreationFeedback* pShaderFeedback,
+ 													 uint64_t startTime) {
++	// iss_mac_port (KhronosGroup/MoltenVK#2905): MVK_TLG_CONCURRENT_SHADER_CACHE=1 (default off)
++	// lets threads sharing this cache convert and compile different shaders concurrently.
++	static const bool tlgConcurrent = [] { const char* e = getenv("MVK_TLG_CONCURRENT_SHADER_CACHE"); return e && *e == '1'; }();
+ 	if (_isExternallySynchronized) {
+ 		return getShaderLibraryImpl(pContext, shaderModule, pipeline, pShaderFeedback, startTime);
+-	} else {
++	}
++	if ( !tlgConcurrent ) {
+ 		lock_guard<mutex> lock(_shaderCacheLock);
+ 		return getShaderLibraryImpl(pContext, shaderModule, pipeline, pShaderFeedback, startTime);
+ 	}
++
++	// Converting SPIR-V to MSL, and compiling that MSL, can take a long time, and this cache is often
++	// shared by all of the threads that the app is using to create pipelines. To allow those threads
++	// to compile different shaders concurrently, the cache lock is held only while the content of
++	// the cache is being accessed, and is not held while a shader is being converted and compiled.
++	MVKShaderLibraryCache* slCache = nullptr;
++	auto findCachedShaderLibrary = [&]() {
++		lock_guard<mutex> lock(_shaderCacheLock);
++		slCache = getShaderLibraryCache(shaderModule->getKey());
++		MVKShaderLibrary* shLib = slCache->findShaderLibrary(pContext, pShaderFeedback, startTime);
++		if (shLib && pShaderFeedback) { mvkEnableFlags(pShaderFeedback->flags, VK_PIPELINE_CREATION_FEEDBACK_APPLICATION_PIPELINE_CACHE_HIT_BIT); }
++		return shLib;
++	};
++
++	MVKShaderLibrary* shLib = findCachedShaderLibrary();
++	if (shLib || pipeline->shouldFailOnPipelineCompileRequired()) { return shLib; }
++
++	// Compilations of the same shader module remain serialized. The SPIR-V converter in the shader
++	// module does not support concurrent conversions, and a thread that needs the same shader library
++	// as one that is already being compiled will wait for it here, and then retrieve it from the cache.
++	lock_guard<mutex> compileLock(slCache->_compileLock);
++	shLib = findCachedShaderLibrary();
++	if (shLib) { return shLib; }
++
++	SPIRVToMSLConversionResult conversionResult;
++	if ( !shaderModule->convert(pContext, conversionResult) ) { return nullptr; }
++	shLib = new MVKShaderLibrary(slCache->_owner, conversionResult);
++	{
++		lock_guard<mutex> lock(_shaderCacheLock);
++		slCache->addShaderLibrary(pContext, shLib);
++		markDirty();
++	}
++	if (pShaderFeedback) { pShaderFeedback->duration += mvkGetElapsedNanoseconds(startTime); }
++	return shLib;
+ }
+ 
+ MVKShaderLibrary* MVKPipelineCache::getShaderLibraryImpl(SPIRVToMSLConversionConfiguration* pContext,
+diff --git a/MoltenVK/MoltenVK/GPUObjects/MVKShaderModule.h b/MoltenVK/MoltenVK/GPUObjects/MVKShaderModule.h
+index fa579d2..c39db97 100644
+--- a/MoltenVK/MoltenVK/GPUObjects/MVKShaderModule.h
++++ b/MoltenVK/MoltenVK/GPUObjects/MVKShaderModule.h
+@@ -209,6 +209,8 @@ protected:
+ 										uint64_t startTime = 0);
+ 	MVKShaderLibrary* addShaderLibrary(const mvk::SPIRVToMSLConversionConfiguration* pShaderConfig,
+ 									   const mvk::SPIRVToMSLConversionResult& conversionResult);
++	MVKShaderLibrary* addShaderLibrary(const mvk::SPIRVToMSLConversionConfiguration* pShaderConfig,
++									   MVKShaderLibrary* shLib);
+ 	MVKShaderLibrary* addShaderLibrary(const mvk::SPIRVToMSLConversionConfiguration* pShaderConfig,
+ 									   const mvk::SPIRVToMSLConversionResultInfo& resultInfo,
+ 									   const MVKCompressor<std::string> compressedMSL);
+@@ -216,6 +218,7 @@ protected:
+ 
+ 	MVKVulkanAPIDeviceObject* _owner;
+ 	MVKSmallVector<std::pair<mvk::SPIRVToMSLConversionConfiguration, MVKShaderLibrary*>> _shaderLibraries;
++	std::mutex _compileLock;	// iss_mac_port (MoltenVK#2905): serializes conversions of one module
+ };
+ 
+ 
+diff --git a/MoltenVK/MoltenVK/GPUObjects/MVKShaderModule.mm b/MoltenVK/MoltenVK/GPUObjects/MVKShaderModule.mm
+index a9302f4..3951e54 100644
+--- a/MoltenVK/MoltenVK/GPUObjects/MVKShaderModule.mm
++++ b/MoltenVK/MoltenVK/GPUObjects/MVKShaderModule.mm
+@@ -404,7 +404,12 @@ static SPIRVToMSLConversionConfiguration mvkTlgUsedOnly(const SPIRVToMSLConversi
+ // Adds and returns a new shader library configured from the specified conversion configuration.
+ MVKShaderLibrary* MVKShaderLibraryCache::addShaderLibrary(const SPIRVToMSLConversionConfiguration* pShaderConfig,
+ 														  const SPIRVToMSLConversionResult& conversionResult) {
+-	MVKShaderLibrary* shLib = new MVKShaderLibrary(_owner, conversionResult);
++	return addShaderLibrary(pShaderConfig, new MVKShaderLibrary(_owner, conversionResult));
++}
++
++// Adds and returns a shader library that has already been created from the specified conversion configuration.
++MVKShaderLibrary* MVKShaderLibraryCache::addShaderLibrary(const SPIRVToMSLConversionConfiguration* pShaderConfig,
++														  MVKShaderLibrary* shLib) {
+ 	_shaderLibraries.emplace_back(mvkTlgUsedOnly(*pShaderConfig), shLib);
+ 	return shLib;
+ }
