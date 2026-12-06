@@ -208,6 +208,10 @@ struct LaunchSettings: Equatable {
     /// Keyboard and mouse bindings (TLG_KEY_MAP; Controls… page).
     var keys = KeyMap()
 
+    /// An upscaler at 100% render scale has nothing to upscale: it only replaces the game's anti-aliasing and costs
+    /// about 1.5 ms a frame (fewer FPS: #147). The launcher says so next to the choice.
+    var upscalerOnlySmooths: Bool { upscaler != .off && renderScale == .full }
+
     /// Show FPS and the Metal HUD as one choice; a file with both on reads as the Metal HUD.
     var counter: FrameCounter {
         get { metalHUD ? .metal : showFPS ? .game : .off }
