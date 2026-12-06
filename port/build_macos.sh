@@ -151,6 +151,9 @@ if [[ ${1:-} == --test || ${1:-} == --test-only ]]; then
     out/sema-test
     "$CC" "${cflags[@]}" -Isrc tests/test_rwlock_rp.c -o out/rwlock-rp-test
     out/rwlock-rp-test
+    # Flexible-memory mapping splits keep their backing offsets (runtime_memory.c compiled into the test).
+    "$CC" "${cflags[@]}" -I. -Isrc tests/test_flex_split.c -o out/flex-split-test
+    out/flex-split-test
     "$CC" "${cflags[@]}" "${includes[@]}" -I. -Isrc tests/test_freeze.c "${runtime[@]}" out/libatrac9.a -lm "${gpu[@]}" "${libraries[@]}" -o out/freeze-test
     out/freeze-test
     "$CC" "${cflags[@]}" -I. -Isrc tests/test_content.c src/runtime_content.c -o out/content-test
