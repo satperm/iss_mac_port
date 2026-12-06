@@ -203,6 +203,7 @@ if [[ ${ISS_NATIVE:-$native_default} != 0 && $(uname -m) == arm64 && -x $native_
     perf_mode=${TLG_PERF_MODE:-}
     case $perf_mode in 1|low) perf_mode=low ;; 2|office) perf_mode=office ;; *) perf_mode= ;; esac
     perf_key="$perf_mode:${TLG_PARTICLE_LATE_READ:-1}:${TLG_PARTICLE_LIGHT_ONE_SUBMIT:-1}:${TLG_GUEST_USLEEP_SPIN_US:-}:${TLG_EXPOSURE_BUFFERS:-}"
+case ${ISS_INSTALL_GATE_FIX:-} in all|1) perf_key="$perf_key:gate-all" ;; esac   # the old global black city patch changes code
     native_key=$( { shasum -a 256 "$out/boot-linked.bin" | cut -d' ' -f1
                     cat "$native_kit"/bin/* "$native_kit"/tables/* "$native_kit/build_from_game.sh" "$native_host" | shasum -a 256
                     if [[ $perf_key != ":1:1::" ]]; then echo "perf $perf_key"; fi; } |

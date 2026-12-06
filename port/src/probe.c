@@ -1370,6 +1370,7 @@ static void install_iss_pitch_safeguard(const char *app0, Segment *segments, uin
  * Seattle stays black on saves that want it (#71, #89). The section setup (eboot 0x3c3b10) reads the
  * wait at 0x3c3bf5 (sar ax,8; cwde); "xor eax,eax" there makes it 0, as on a fully installed PS4.
  * Applied only when the bytes match; ISS_INSTALL_GATE_FIX=0 turns it off. */
+#include "iss_wanted_gate.h"
 enum { ISS_INSTALL_GATE_SITE = 0x3c3bf0u };
 static const unsigned char iss_install_gate_before[] = {
     0x66,0x41,0x8b,0x46,0x24, 0x66,0xc1,0xf8,0x08, 0x98, 0x89,0x43,0x3c, 0x49,0x8b,0x4e,0x20,
@@ -1400,6 +1401,11 @@ static void install_iss_install_gate(const char *app0, uint64_t size) {
     }
     const char *log = getenv("ISS_INSTALL_GATE_LOG");
     const int fix = !(off && off[0] == '0');
+    if (fix && iss_install_gate_mode() == 2 && !(log && log[0] == '1')) {
+        iss_wanted_gate_start(image);
+        puts("Black city fix: the wanted time of day's section only (ISS_INSTALL_GATE_FIX=all: every section, as before 0.3.2)");
+        return;
+    }
     if (log && log[0] == '1') {
         /* Diagnostics: count each section's install-package wait value; replays the 17 bytes it replaces. */
         unsigned char *stub = allocate(page_size), *q = stub;

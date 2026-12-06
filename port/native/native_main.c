@@ -15,6 +15,7 @@
 #include "tlggpu.h"
 #include "iss_native_resolution.h"
 #include "iss_perf_patches.h"
+#include "iss_wanted_gate.h"
 unsigned char g_variant_native; /* lifted variants of the native-resolution functions */
 
 extern uint64_t g_ib, g_isize, g_unres_base, g_unres_count;
@@ -180,6 +181,17 @@ static int game_main(int argc, char **argv) {
                 printf("Native rendering: output %ux%u, scale %d%%, surface %ux%u (lifted variants on)\n",
                        plan.output_width, plan.output_height, plan.percent, plan.width, plan.height);
             } else printf("Native rendering: refused (title %s version %s)\n", id, ver);
+        }
+    }
+    {   /* Black city fix, narrow mode (iss_wanted_gate.h; the code patch is prepatch's, only with ISS_INSTALL_GATE_FIX=all) */
+        static const unsigned char gate_code[] = {0x66,0x41,0x8b,0x46,0x24, 0x66,0xc1,0xf8,0x08, 0x98};
+        char sfo[4096], id[32] = "";
+        snprintf(sfo, sizeof(sfo), "%s/sce_sys/param.sfo", app0 ? app0 : ".");
+        sfo_value(sfo, "TITLE_ID", id, sizeof(id), NULL);
+        if (native_gpu_enabled && iss_install_gate_mode() == 2 && (!strcmp(id, "CUSA00223") || !strcmp(id, "CUSA00004")) &&
+            size > 0x3c3bf0 + sizeof(gate_code) && !memcmp(image + 0x3c3bf0, gate_code, sizeof(gate_code))) {
+            iss_wanted_gate_start(image);
+            puts("Black city fix: the wanted time of day's section only");
         }
     }
     {   /* Temporal upscaling hooks (probe.c install_iss_temporal): TLG_ISS_TEMPORAL=1 or iss_temporal=1 in the ini */
