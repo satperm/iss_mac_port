@@ -576,6 +576,11 @@ static void set_host_name(const char *name) {
 #define exit_longjmp(t) longjmp((t)->exit_jump,1)
 static void (*thread_start_hook)(void);
 void runtime_set_thread_start_hook(void (*hook)(void)) { thread_start_hook=hook; }
+#if defined(__aarch64__)
+/* native/rt_arm64.c (weak: the unit tests link the runtime without it) */
+extern void rt_ldmxcsr(uint32_t v) __attribute__((weak_import));
+extern uint32_t rt_stmxcsr(void) __attribute__((weak_import));
+#endif
 static void *host_start(void *p) {
     GuestThread *t=p;
     attach(t);
@@ -587,6 +592,9 @@ static void *host_start(void *p) {
      * (overexposed fire and smoke, flickering headlights, Windows only). */
 #if defined(__x86_64__)
     __asm__ volatile("ldmxcsr %0\n\tfldcw %1" : : "m"(t->fp_mxcsr), "m"(t->fp_x87cw));
+#elif defined(__aarch64__)
+    /* Native build: the lifted game's MXCSR lives in rt_arm64.c and drives FPCR (FZ, RMode). */
+    if (rt_ldmxcsr) rt_ldmxcsr(t->fp_mxcsr);
 #endif
     set_host_name(t->name);
     apply_prio(t->os_tid,t->attr.prio); /* the priority is ours now; the creator had no host tid */
@@ -614,6 +622,8 @@ static int32_t create(GuestThread **out,ThreadAttr **attr_slot,GuestEntry entry,
     t->entry=entry; t->argument=argument; t->detached=t->attr.detached;
 #if defined(__x86_64__)
     __asm__ volatile("stmxcsr %0\n\tfnstcw %1" : "=m"(t->fp_mxcsr), "=m"(t->fp_x87cw));
+#elif defined(__aarch64__)
+    t->fp_mxcsr = rt_stmxcsr ? rt_stmxcsr() : 0x1f80u;
 #endif
     snprintf(t->name,sizeof(t->name),"%s",name ? name : "guest");
     pthread_attr_t host;

@@ -180,7 +180,7 @@ int main(int argc, char **argv) {
     fprintf(h, "typedef struct { uint64_t rax, rcx, rdx, rbx, rsp, rbp, rsi, rdi, r8, r9, r10, r11, r12, r13, r14, r15; uint32_t v[16][8]; uint64_t fs_base; } Ctx;\n");
     fprintf(h, "#if defined(__aarch64__)\n#define RT_PAUSE() __asm__ volatile(\"yield\" ::: \"memory\")\n#else\n#define RT_PAUSE() __builtin_ia32_pause()\n#endif\n");
     fprintf(h, "void rt_call_out(Ctx *c, uint64_t target);\n#ifdef RT_ALL_ON\n#define RT_CALL(i, fn, addr) (SYNC_OUT, fn(c), SYNC_IN_CALL)\n#else\nextern unsigned char g_on[];\n#define RT_CALL(i, fn, addr) do { SYNC_OUT; if (g_on[i]) fn(c); else rt_call_out(c, addr); SYNC_IN_CALL; } while (0)\n#endif\n");
-    fprintf(h, "#include <math.h>\ntypedef struct { double st[8]; unsigned top; } X87;\nextern __thread X87 g_x87;\n"
+    fprintf(h, "#include <math.h>\ntypedef struct { double st[8]; unsigned top; } X87;\nextern __thread X87 g_x87;\nvoid rt_ldmxcsr(uint32_t v);\nuint32_t rt_stmxcsr(void);\n"
                "#define X87ST(i) g_x87.st[(g_x87.top + (i)) & 7]\n#define X87PUSH(v) do { double _v = (v); g_x87.top = (g_x87.top - 1) & 7; X87ST(0) = _v; } while (0)\n"
                "#define X87POP() (g_x87.top = (g_x87.top + 1) & 7)\n"
                "static inline double X80TOD(const void *p) { uint64_t m; uint16_t se; memcpy(&m, p, 8); memcpy(&se, (const uint8_t *)p + 8, 2);\n"

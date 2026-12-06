@@ -125,6 +125,26 @@ uint64_t native_guest_call(uint64_t target, uint64_t a0, uint64_t a1, uint64_t a
     c->fs_base = fs;
     return r;
 }
+/* The guest's MXCSR (per thread) and its effect on arm64's FPCR: flush-to-zero or denormals-are-zero
+ * (MXCSR bits 15, 6) -> FZ (bit 24, flushes inputs and results), rounding control (bits 13-14:
+ * nearest, down, up, zero) -> RMode (bits 22-23: nearest, +inf, -inf, zero). ISS turns on FTZ at
+ * the start of some threads and creates its job workers from them (runtime_thread.c passes both on);
+ * the lifter ignored LDMXCSR before 2026-12-06 (water ripples ran wild in the native build only).
+ * TLG_NATIVE_MXCSR=0: the old behaviour (MXCSR kept, FPCR untouched). */
+__thread uint32_t rt_mxcsr = 0x1f80u;
+void rt_ldmxcsr(uint32_t v) {
+    static int on = -1;
+    if (on < 0) { const char *e = getenv("TLG_NATIVE_MXCSR"); on = !(e && e[0] == '0'); }
+    rt_mxcsr = v;
+    if (!on) return;
+    static const uint64_t rmode[4] = {0, 2, 1, 3};
+    uint64_t f; __asm__ volatile("mrs %0, fpcr" : "=r"(f));
+    f &= ~((1ull << 24) | (3ull << 22));
+    if (v & 0x8040u) f |= 1ull << 24;
+    f |= rmode[(v >> 13) & 3] << 22;
+    __asm__ volatile("msr fpcr, %0" : : "r"(f));
+}
+uint32_t rt_stmxcsr(void) { return rt_mxcsr; }
 /* The guest's TSC: the generic timer scaled to 1 GHz, as Rosetta 2 presents rdtsc (and as the game's
  * hard-coded tick delays expect); runtime_kernel.c's __rdtsc uses the same scale. */
 uint64_t rt_rdtsc(void) {
