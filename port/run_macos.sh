@@ -205,7 +205,7 @@ if [[ ${ISS_NATIVE:-$native_default} != 0 && $(uname -m) == arm64 && -x $native_
     perf_key="$perf_mode:${TLG_PARTICLE_LATE_READ:-1}:${TLG_PARTICLE_LIGHT_ONE_SUBMIT:-1}:${TLG_GUEST_USLEEP_SPIN_US:-}:${TLG_EXPOSURE_BUFFERS:-}"
     native_key=$( { shasum -a 256 "$out/boot-linked.bin" | cut -d' ' -f1
                     cat "$native_kit"/bin/* "$native_kit"/tables/* "$native_kit/build_from_game.sh" "$native_host" | shasum -a 256
-                    [[ $perf_key != ":1:1::" ]] && echo "perf $perf_key"; } |
+                    if [[ $perf_key != ":1:1::" ]]; then echo "perf $perf_key"; fi; } |
                   shasum -a 256 | cut -c1-16)
     native_cache=$HOME/Library/Caches/ISS-Native/$native_key; mkdir -p "$native_cache"
     if [[ -f $native_cache/liblifted.dylib ]]; then

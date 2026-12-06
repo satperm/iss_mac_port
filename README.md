@@ -108,7 +108,9 @@ On the first start of a new version the launcher translates the game's code to n
 on your Mac and from your own game files (the app ships the translator and LLVM, no game code; Xcode is not
 needed). It shows the progress and the time left: about 2-3 minutes on a Pro or Max chip, 7-8 minutes on an
 M1 Air. The result (about 80 MB) is kept in `~/Library/Caches/ISS-Native`; later starts go straight to the
-game. If the build fails, the game starts under Rosetta as before.
+game. If the build fails, the game starts under Rosetta as before. **Quality** (Lower, Lowest) changes some of the
+game's code, so the first start with a new Quality setting builds once more; the last three builds are kept, so
+switching back is immediate. Shadow detail and the other settings need no new build.
 
 The first start prepares the shaders once: about a minute with no window while it lists them from
 your game files, then up to about two minutes on a "Compiling shaders" screen (measured on an M3 Max).
