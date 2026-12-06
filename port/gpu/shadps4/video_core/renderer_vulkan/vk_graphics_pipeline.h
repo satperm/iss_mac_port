@@ -4,6 +4,7 @@
 #pragma once
 
 #include <algorithm>
+#include <cstddef>
 #include <memory>
 #include <span>
 
@@ -61,6 +62,11 @@ struct GraphicsPipelineKey {
     u8 num_samples;
     u8 depth_samples;
     std::array<u8, AmdGpu::NUM_COLOR_BUFFERS> color_samples;
+    // tlg (HayatoG/tlg_pc a791ac3): the key is hashed (XXH3) and compared (memcmp) as raw
+    // bytes, so it must have no padding: a copy need not keep padding bytes, and a stored key
+    // with junk there no longer matches its own hash (pipelines rebuilt, cache keys missed).
+    // Named fields are always copied; Deserialize zeroes them for keys saved before.
+    u16 pad_after_color_samples;
     u32 mrt_mask;
     u32 motion_vectors = 0;
     struct {
@@ -75,6 +81,7 @@ struct GraphicsPipelineKey {
         AmdGpu::ProvokingVtxLast provoking_vtx_last : 1;
         u32 depth_clip_enable : 1;
     };
+    u32 pad_tail; ///< tlg: see pad_after_color_samples
 
     GraphicsPipelineKey() {
         std::memset(this, 0, sizeof(*this));
@@ -87,6 +94,11 @@ struct GraphicsPipelineKey {
     void Serialize(Serialization::Archive& ar) const;
     bool Deserialize(Serialization::Archive& ar);
 };
+// tlg: same layout as before the pad fields, so existing pipeline caches stay valid.
+static_assert(sizeof(GraphicsPipelineKey) == 352);
+static_assert(offsetof(GraphicsPipelineKey, pad_tail) + sizeof(u32) == sizeof(GraphicsPipelineKey));
+static_assert(offsetof(GraphicsPipelineKey, pad_after_color_samples) + sizeof(u16) ==
+              offsetof(GraphicsPipelineKey, mrt_mask));
 
 class GraphicsPipeline : public Pipeline {
 public:
