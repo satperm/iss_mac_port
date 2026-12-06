@@ -276,6 +276,23 @@ check(NativeStatus.parse("lift 14 s\nprogress 42/84\n") == .building(percent: 50
 check(NativeStatus.building(percent: 50, minutesLeft: 3).text == "Building the native game: 50%, about 3 min left", "native time left text")
 check(NativeStatus.summary(["full screen", "GPU process"], native: true) == ["full screen", "native build"], "native summary label")
 check(NativeStatus.summary(["GPU process"], native: false) == ["GPU process"], "Rosetta summary label")
+// Benchmark buttons wait for the native build
+check(NativeStatus.blocksBenchmark(.building(percent: 40), nativeWanted: true), "benchmark off while building")
+check(NativeStatus.blocksBenchmark(nil, nativeWanted: true), "benchmark off before the first build")
+check(!NativeStatus.blocksBenchmark(.ready, nativeWanted: true), "benchmark on when built")
+check(!NativeStatus.blocksBenchmark(.failed, nativeWanted: true), "benchmark on after a failed build (Rosetta)")
+check(!NativeStatus.blocksBenchmark(nil, nativeWanted: false), "benchmark on with ISS_NATIVE=0")
+#if arch(arm64)
+check(!NativeStatus.wanted(env: [:], launchConf: "TLG_FULLSCREEN=1\nISS_NATIVE='0'\n"), "ISS_NATIVE=0 in launch.conf")
+check(NativeStatus.wanted(env: [:], launchConf: "TLG_FULLSCREEN=1\n"), "native wanted by default")
+#endif
+do {
+    var s = LaunchSettings()
+    s.upscaler = .metalfx
+    check(s.upscalerOnlySmooths, "MetalFX at 100% only smooths")
+    s.renderScale = .p75
+    check(!s.upscalerOnlySmooths, "MetalFX at 75% upscales")
+}
 do { // a stopped build's log is not "building"; a live one is
     let fm = FileManager.default
     let cache = fm.temporaryDirectory.appendingPathComponent("native-status-\(UUID().uuidString)")

@@ -71,10 +71,48 @@ enum NativeStatus: Equatable {
 }
 
 extension NativeStatus {
+    /// 0...1 while building with a known percentage (the launcher's progress bar).
+    var fraction: Double? {
+        if case .building(let p?, _) = self { return Double(p) / 100 }
+        return nil
+    }
+
+    /// The benchmarks wait until the native game is built: a run started during the build measures the build, and
+    /// a first start builds before the game runs. `nativeWanted`: Apple Silicon and ISS_NATIVE not 0. No build
+    /// yet (nil) blocks too: the next start builds. A failed build plays under Rosetta, so it doesn't block.
+    static func blocksBenchmark(_ status: NativeStatus?, nativeWanted: Bool) -> Bool {
+        guard nativeWanted else { return false }
+        switch status {
+        case .ready?, .failed?: return false
+        case .building?, nil: return true
+        }
+    }
+
+    /// Why the benchmark buttons are off, for their tooltip; nil when they are on.
+    static func benchmarkBlockedReason(_ status: NativeStatus?) -> String {
+        if case .building = status { return "Available when the native build is finished (\(status!.text.lowercased()))." }
+        return "Available after the native build: press Play once, the first start builds the game for this Mac (a few minutes)."
+    }
+
     /// The settings summary with the process line naming the native build when it will run (a ready build on Apple
     /// Silicon, ISS_NATIVE not 0): "GPU process" is the Rosetta path's label.
     static func summary(_ items: [String], native: Bool = NativeStatus.willRunNative()) -> [String] {
         native ? items.map { $0 == "GPU process" || $0 == "single process" ? "native build" : $0 } : items
+    }
+
+    /// The native build is wanted on this Mac: Apple Silicon, ISS_NATIVE not 0 in the environment or launch.conf.
+    static func wanted(env: [String: String] = ProcessInfo.processInfo.environment, launchConf: String = "") -> Bool {
+        #if arch(arm64)
+        if env["ISS_NATIVE"] == "0" { return false }
+        for line in launchConf.split(separator: "\n") {
+            let t = line.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: "'", with: "")
+                .replacingOccurrences(of: "\"", with: "")
+            if t == "ISS_NATIVE=0" || t == "export ISS_NATIVE=0" { return false }
+        }
+        return true
+        #else
+        return false
+        #endif
     }
 
     static func willRunNative(env: [String: String] = ProcessInfo.processInfo.environment) -> Bool {

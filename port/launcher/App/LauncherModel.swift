@@ -60,6 +60,7 @@ final class LauncherModel: ObservableObject {
         settings = LaunchSettings(contentsOf: layout.launchConf)
         checkGame()
         refreshPowerHint()
+        startNativeWatch()
     }
 
     func refreshPowerHint() {
@@ -95,7 +96,31 @@ final class LauncherModel: ObservableObject {
         save()
     }
 
-    var canBenchmark: Bool { canPlay && Benchmark.save(port: layout.port) != nil }
+    var canBenchmark: Bool { canPlay && Benchmark.save(port: layout.port) != nil && !benchmarkWaitsForNative }
+
+    /// The native build's state (Model/NativeStatus.swift), refreshed every 2 s while the window is open.
+    @Published private(set) var native: NativeStatus?
+    private var nativeTimer: Timer?
+    var nativeWanted: Bool {
+        NativeStatus.wanted(env: env, launchConf: (try? String(contentsOf: layout.launchConf, encoding: .utf8)) ?? "")
+    }
+    /// The benchmark buttons stay off until the native game is built (a run during the build measures the build).
+    var benchmarkWaitsForNative: Bool { !running && NativeStatus.blocksBenchmark(native, nativeWanted: nativeWanted) }
+
+    func startNativeWatch() {
+        refreshNative()
+        nativeTimer?.invalidate()
+        nativeTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
+            Task { @MainActor in self?.refreshNative() }
+        }
+    }
+
+    private func refreshNative() {
+        DispatchQueue.global(qos: .utility).async {
+            let status = NativeStatus.current()
+            DispatchQueue.main.async { if self.native != status { self.native = status } }
+        }
+    }
 
     /// The game from the benchmark save, in a user folder of its own (the player's saves are not
     /// touched; the shader cache is shared), without input, stopped after Benchmark.duration.
