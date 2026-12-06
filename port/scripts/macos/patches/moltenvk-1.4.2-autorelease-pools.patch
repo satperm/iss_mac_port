@@ -1,0 +1,174 @@
+diff --git a/MoltenVK/MoltenVK/GPUObjects/MVKDevice.mm b/MoltenVK/MoltenVK/GPUObjects/MVKDevice.mm
+index 1910dab..9b9c139 100644
+--- a/MoltenVK/MoltenVK/GPUObjects/MVKDevice.mm
++++ b/MoltenVK/MoltenVK/GPUObjects/MVKDevice.mm
+@@ -4525,12 +4525,18 @@ void MVKDevice::destroyCommandPool(MVKCommandPool* mvkCmdPool,
+ 
+ MVKDeviceMemory* MVKDevice::allocateMemory(const VkMemoryAllocateInfo* pAllocateInfo,
+ 										   const VkAllocationCallbacks* pAllocator) {
+-	return new MVKDeviceMemory(this, pAllocateInfo, pAllocator);
++	// iss_mac_port (KhronosGroup/MoltenVK#2914): local autorelease pools on the allocation and
++	// destruction paths, so worker threads without a run loop do not accumulate Metal's objects.
++	@autoreleasepool {
++		return new MVKDeviceMemory(this, pAllocateInfo, pAllocator);
++	}
+ }
+ 
+ void MVKDevice::freeMemory(MVKDeviceMemory* mvkDevMem,
+ 						   const VkAllocationCallbacks* pAllocator) {
+-	if (mvkDevMem) { mvkDevMem->destroy(); }
++	@autoreleasepool {
++		if (mvkDevMem) { mvkDevMem->destroy(); }
++	}
+ }
+ 
+ // Look for an available pre-reserved private data slot and return its address if found.
+diff --git a/MoltenVK/MoltenVK/GPUObjects/MVKDeviceMemory.mm b/MoltenVK/MoltenVK/GPUObjects/MVKDeviceMemory.mm
+index ad59f17..b4a2e8c 100644
+--- a/MoltenVK/MoltenVK/GPUObjects/MVKDeviceMemory.mm
++++ b/MoltenVK/MoltenVK/GPUObjects/MVKDeviceMemory.mm
+@@ -189,7 +189,7 @@ void MVKDeviceMemory::removeImageMemoryBinding(MVKDeviceMemory** pMem, MVKImageM
+ 
+ // Ensures that this instance is backed by a MTLHeap object,
+ // creating the MTLHeap if needed, and returns whether it was successful.
+-bool MVKDeviceMemory::ensureMTLHeap() {
++bool MVKDeviceMemory::ensureMTLHeap() { @autoreleasepool {
+ 
+ 	if (_mtlHeap) { return true; }
+ 
+@@ -232,11 +232,11 @@ bool MVKDeviceMemory::ensureMTLHeap() {
+ 	propagateDebugName();
+ 
+ 	return true;
+-}
++}}
+ 
+ // Ensures that this instance is backed by a MTLBuffer object,
+ // creating the MTLBuffer if needed, and returns whether it was successful.
+-bool MVKDeviceMemory::ensureMTLBuffer() {
++bool MVKDeviceMemory::ensureMTLBuffer() { @autoreleasepool {
+ 
+ 	if (_mtlBuffer) { return true; }
+ 
+@@ -274,7 +274,7 @@ bool MVKDeviceMemory::ensureMTLBuffer() {
+ 	propagateDebugName();
+ 
+ 	return true;
+-}
++}}
+ 
+ // Ensures that host-accessible memory is available, allocating it if necessary.
+ bool MVKDeviceMemory::ensureHostMemory() {
+diff --git a/MoltenVK/MoltenVK/GPUObjects/MVKImage.mm b/MoltenVK/MoltenVK/GPUObjects/MVKImage.mm
+index 190123e..f3f5cda 100644
+--- a/MoltenVK/MoltenVK/GPUObjects/MVKImage.mm
++++ b/MoltenVK/MoltenVK/GPUObjects/MVKImage.mm
+@@ -55,7 +55,7 @@ static uint32_t mvkGetMTLTextureIOSurfaceID(id<MTLTexture> tex) {
+ 
+ MVKVulkanAPIObject* MVKImagePlane::getVulkanAPIObject() { return _image; }
+ 
+-id<MTLTexture> MVKImagePlane::getMTLTexture() {
++id<MTLTexture> MVKImagePlane::getMTLTexture() { @autoreleasepool {
+     if ( !_mtlTexture && _image->_vkFormat ) {
+         // Lock and check again in case another thread has created the texture.
+         lock_guard<mutex> lock(_image->_lock);
+@@ -122,7 +122,7 @@ id<MTLTexture> MVKImagePlane::getMTLTexture() {
+         propagateDebugName();
+     }
+     return _mtlTexture;
+-}
++}}
+ 
+ id<MTLTexture> MVKImagePlane::getMTLTexture(MTLPixelFormat mtlPixFmt) {
+     // Note: Retrieve the base texture outside of lock to avoid deadlock if it too needs to be lazily created.
+@@ -135,9 +135,11 @@ id<MTLTexture> MVKImagePlane::getMTLTexture(MTLPixelFormat mtlPixFmt) {
+         lock_guard<mutex> lock(_image->_lock);
+         mtlTex = _mtlTextureViews[mtlPixFmt];
+         if ( !mtlTex ) {
+-            mtlTex = [baseTexture newTextureViewWithPixelFormat: mtlPixFmt];    // retained
+-            _image->_device->getLiveResources().add(mtlTex);
+-            _mtlTextureViews[mtlPixFmt] = mtlTex;
++            @autoreleasepool {
++                mtlTex = [baseTexture newTextureViewWithPixelFormat: mtlPixFmt];    // retained
++                _image->_device->getLiveResources().add(mtlTex);
++                _mtlTextureViews[mtlPixFmt] = mtlTex;
++            }
+         }
+     }
+     return mtlTex;
+@@ -1966,7 +1968,7 @@ id<MTLTexture> MVKImageViewPlane::newMTLTexture() {
+     return newMTLTextureFromBaseMTLTexture(_imageView->_image->getMTLTexture(_planeIndex));
+ }
+ 
+-id<MTLTexture> MVKImageViewPlane::newMTLTextureFromBaseMTLTexture(id<MTLTexture> baseMTLTexture) {
++id<MTLTexture> MVKImageViewPlane::newMTLTextureFromBaseMTLTexture(id<MTLTexture> baseMTLTexture) { @autoreleasepool {
+     MVKAssert(baseMTLTexture, "Attempting to create an MTLTexture view from a nil base texture.");
+     if ( !baseMTLTexture ) { return nil; }
+ 
+@@ -2042,7 +2044,7 @@ id<MTLTexture> MVKImageViewPlane::newMTLTextureFromBaseMTLTexture(id<MTLTexture>
+     }
+     [aliasTex release];
+     return texView;
+-}
++}}
+ 
+ 
+ #pragma mark Construction
+diff --git a/MoltenVK/MoltenVK/GPUObjects/MVKQueue.mm b/MoltenVK/MoltenVK/GPUObjects/MVKQueue.mm
+index 00b7044..47e77b4 100644
+--- a/MoltenVK/MoltenVK/GPUObjects/MVKQueue.mm
++++ b/MoltenVK/MoltenVK/GPUObjects/MVKQueue.mm
+@@ -600,7 +600,7 @@ VkResult MVKQueueCommandBufferSubmission::commitActiveMTLCommandBuffer(bool sign
+ // in the app destroying API objects before this function completes execution. For example,
+ // this may occur if a GPU semaphore here triggers another submission that triggers a fence,
+ // and the app immediately destroys objects. Rare, but it has been encountered.
+-void MVKQueueCommandBufferSubmission::finish() {
++void MVKQueueCommandBufferSubmission::finish() { @autoreleasepool {
+ 
+ 	// Performed here instead of as part of execute() for rare case where app destroys queue
+ 	// immediately after a waitIdle() is cleared by fence below, taking the capture scope with it.
+@@ -613,7 +613,7 @@ void MVKQueueCommandBufferSubmission::finish() {
+ 	if (_fence) { _fence->signal(); }
+ 
+ 	this->destroy();
+-}
++}}
+ 
+ // On device loss, the fence and signal semaphores may be signalled early, and they might then
+ // be destroyed on the waiting thread before this submission is done with them. We therefore
+diff --git a/MoltenVK/MoltenVK/Utility/MVKObjectPool.h b/MoltenVK/MoltenVK/Utility/MVKObjectPool.h
+index 558239b..a949b27 100644
+--- a/MoltenVK/MoltenVK/Utility/MVKObjectPool.h
++++ b/MoltenVK/MoltenVK/Utility/MVKObjectPool.h
+@@ -21,6 +21,7 @@
+ 
+ #include "MVKBaseObject.h"
+ #include <mutex>
++#include <cstdlib>
+ 
+ 
+ #pragma mark -
+@@ -115,10 +116,19 @@ public:
+ 		if ( !obj ) { return; }
+ 
+ 		if (_isPooling) {
+-			if (_tail) { _tail->_next = obj; }
+-			obj->_next = nullptr;
+-			_tail = obj;
+-			if ( !_head ) { _head = obj; }
++			// iss_mac_port (KhronosGroup/MoltenVK#2914): MVK_TLG_LIFO_POOLS=1 (default off) reuses the most
++			// recently returned object first (warm in cache) instead of cycling through the whole pool.
++			static const bool tlgLIFO = [] { const char* e = getenv("MVK_TLG_LIFO_POOLS"); return e && *e == '1'; }();
++			if (tlgLIFO) {
++				obj->_next = _head;
++				_head = obj;
++				if ( !_tail ) { _tail = obj; }
++			} else {
++				if (_tail) { _tail->_next = obj; }
++				obj->_next = nullptr;
++				_tail = obj;
++				if ( !_head ) { _head = obj; }
++			}
+ 			_counts.resident++;
+ 		} else {
+ 			destroyObject(obj);
