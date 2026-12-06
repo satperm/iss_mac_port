@@ -64,7 +64,7 @@ struct LauncherView: View {
     private var header: some View {
         VStack(spacing: 14) {
             HStack(spacing: 14) {
-                Image(nsImage: NSApp.applicationIconImage)
+                Image(nsImage: model.gameIcon ?? NSApp.applicationIconImage)
                     .resizable()
                     .frame(width: 56, height: 56)
                     .shadow(color: .black.opacity(0.25), radius: 6, y: 3)

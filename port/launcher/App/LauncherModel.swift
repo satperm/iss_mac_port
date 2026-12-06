@@ -107,6 +107,20 @@ final class LauncherModel: ObservableObject {
     /// The benchmark buttons stay off until the native game is built (a run during the build measures the build).
     var benchmarkWaitsForNative: Bool { !running && NativeStatus.blocksBenchmark(native, nativeWanted: nativeWanted) }
 
+    /// The game's own icon from the player's copy (sce_sys/icon0.png): release apps ship no game artwork, so the
+    /// header and the Dock show it from the chosen game folder.
+    var gameIcon: NSImage? {
+        guard let dir = settings.gameDir else { return nil }
+        let url = dir.appendingPathComponent("sce_sys/icon0.png")
+        if url == gameIconURL { return gameIconImage }
+        gameIconURL = url
+        gameIconImage = NSImage(contentsOf: url)
+        if let image = gameIconImage { NSApp.applicationIconImage = image }
+        return gameIconImage
+    }
+    private var gameIconURL: URL?
+    private var gameIconImage: NSImage?
+
     func startNativeWatch() {
         refreshNative()
         nativeTimer?.invalidate()
