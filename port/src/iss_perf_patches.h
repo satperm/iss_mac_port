@@ -39,6 +39,9 @@ static void iss_perf_write(unsigned char *image, const IssPerfBytes *b, unsigned
     for (unsigned i = 0; i < n; ++i) memcpy(image + b[i].offset, b[i].bytes, b[i].length);
 }
 
+/* Set by iss_perf_data_patches (the native build): only the quality ladder row (data) is written; the code parts are
+ * already in the lifted code (native/build_from_game.sh runs prepatch with the same environment). */
+static int iss_perf_data_only;
 static int iss_perf_mode(unsigned char *image, uint64_t size) {
     const char *env = getenv("TLG_PERF_MODE");
     const int low = env && (!strcmp(env, "low") || !strcmp(env, "1"));
@@ -70,7 +73,7 @@ static int iss_perf_mode(unsigned char *image, uint64_t size) {
         {0x40ca01, half_f, 4},    /* pedestrian ratio 0 (office) */
         {0x40c83f, half_f, 4},    /* pedestrian ratio 1 (office) */
     };
-    const unsigned n = office ? 7 : 5;
+    const unsigned n = iss_perf_data_only ? 1 : office ? 7 : 5;   /* entry 0: the row */
     if (!iss_perf_matches(image, size, original, n, "TLG_PERF_MODE")) return 0;
     iss_perf_write(image, patched, n);
     printf("Performance patches: TLG_PERF_MODE=%s: LOD scale %.1f, sun-shadow cascades %d, particles at %s "
@@ -217,4 +220,11 @@ static void iss_perf_patches(unsigned char *image, uint64_t size) {
     iss_exposure_buffers(image, size);
     const int late = iss_particle_late_read(image, size);
     iss_particle_light_one_submit(image, size, late);
+}
+/* The native build: the data parts only (TLG_PERF_MODE's and TLG_SHADOW_CASCADES' quality ladder row). */
+static inline void iss_perf_data_patches(unsigned char *image, uint64_t size) {
+    iss_perf_data_only = 1;
+    iss_perf_mode(image, size);
+    iss_shadow_cascades(image, size);
+    iss_perf_data_only = 0;
 }

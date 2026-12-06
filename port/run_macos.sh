@@ -198,12 +198,22 @@ native_host=${ISS_NATIVE_HOST:-out/native/iss-native}
 native_kit=${ISS_NATIVE_KIT:-out/native-kit}
 native_default=1
 if [[ ${ISS_NATIVE:-$native_default} != 0 && $(uname -m) == arm64 && -x $native_host && -f $native_kit/build_from_game.sh ]]; then
+    # Settings that change the game's code (src/iss_perf_patches.h, applied before the lift): each set has its own
+    # build. Only non-default values enter the key, so the default key stays as it was.
+    perf_mode=${TLG_PERF_MODE:-}
+    case $perf_mode in 1|low) perf_mode=low ;; 2|office) perf_mode=office ;; *) perf_mode= ;; esac
+    perf_key="$perf_mode:${TLG_PARTICLE_LATE_READ:-1}:${TLG_PARTICLE_LIGHT_ONE_SUBMIT:-1}:${TLG_GUEST_USLEEP_SPIN_US:-}:${TLG_EXPOSURE_BUFFERS:-}"
     native_key=$( { shasum -a 256 "$out/boot-linked.bin" | cut -d' ' -f1
-                    cat "$native_kit"/bin/* "$native_kit"/tables/* "$native_kit/build_from_game.sh" "$native_host" | shasum -a 256; } |
+                    cat "$native_kit"/bin/* "$native_kit"/tables/* "$native_kit/build_from_game.sh" "$native_host" | shasum -a 256
+                    if [[ $perf_key != ":1:1::" ]]; then echo "perf $perf_key"; fi; } |
                   shasum -a 256 | cut -c1-16)
     native_cache=$HOME/Library/Caches/ISS-Native/$native_key; mkdir -p "$native_cache"
     if [[ -f $native_cache/liblifted.dylib ]]; then
         echo "Native: running the native build ($native_cache)"
+        touch "$native_cache"   # the launcher shows the newest build's state
+        # Builds for other settings or older versions: keep the three last used (~75 MB each).
+        ls -dt "$HOME/Library/Caches/ISS-Native"/*/ 2>/dev/null | tail -n +4 | while IFS= read -r old_build; do
+            [[ -f $old_build/build.pid ]] || rm -rf -- "$old_build"; done
         export ISS_LIFTED=$native_cache/liblifted.dylib; unset TLG_GPU_PROCESS   # one native process
         export MVK_CONFIG_USE_METAL_ARGUMENT_BUFFERS=0 MVK_CONFIG_MAX_ACTIVE_METAL_COMMAND_BUFFERS_PER_QUEUE=512
         export MVK_CONFIG_PREFILL_METAL_COMMAND_BUFFERS=2 MVK_CONFIG_SYNCHRONOUS_QUEUE_SUBMITS=0 MVK_CONFIG_LIVE_CHECK_ALL_RESOURCES=1
@@ -217,7 +227,7 @@ if [[ ${ISS_NATIVE:-$native_default} != 0 && $(uname -m) == arm64 && -x $native_
         export TLG_UNIFIED_MEMORY=${ISS_NATIVE_UNIFIED:-1} TLG_UNIFIED_RANGE=${ISS_NATIVE_UNIFIED_RANGE:-$unified_range}
         export TLG_GUEST_GPU_BASE=0x8800000000
         exec "$native_host" "$out/boot-linked.bin" --app0 "$game" --user "${TLG_USER_DIR:-$data/user}" \
-            --content-profile "$out/content.bin"
+            --content-profile "$out/content.bin" --timeout "${TLG_TIMEOUT:-0}"
     fi
     # First start: build in the foreground (the launcher shows the progress); the game starts native when it is
     # done, or under Rosetta if the build failed (then once per new app/game version).
@@ -231,7 +241,8 @@ if [[ ${ISS_NATIVE:-$native_default} != 0 && $(uname -m) == arm64 && -x $native_
         # group (set -m), ended with this script when the launcher stops the game (benchmark timer, Stop, quit).
         rm -f "$native_cache/build.log"
         set -m
-        env HOST="$PWD/$native_host" NATIVE="$PWD/$native_kit" \
+        abs() { [[ $1 == /* ]] && echo "$1" || echo "$PWD/$1"; }   # ISS_NATIVE_HOST / ISS_NATIVE_KIT may be absolute
+        env HOST="$(abs "$native_host")" NATIVE="$(abs "$native_kit")" \
             bash "$native_kit/build_from_game.sh" "$out/boot-linked.bin" "$native_cache/work" "$jobs" > "$native_cache/build.log" 2>&1 &
         build_pid=$!
         set +m

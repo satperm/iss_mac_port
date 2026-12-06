@@ -200,6 +200,8 @@ do {
     }
     check(DetailedBenchmark.renderSurface(log: "x\nNative rendering: output selection 3840x2160, scale 50%, scene/output surface 1920x1080, logical HUD 3840x2160\n") == (1920, 1080)
           && DetailedBenchmark.renderSurface(log: "") == (1920, 1080), "render surface from the log")
+    check(DetailedBenchmark.renderSurface(log: "Native rendering: output 2560x1440, scale 67%, surface 1715x965 (lifted variants on)\n") == (1715, 965),
+          "render surface from the native build's log")
     check(phase(log(9, fps: 50, gpu: 50)) == nil, "too few windows")
     let p = phase(log(12, fps: 50, gpu: 50))!
     check(p.windows.count == 8 && p.warmup.count == 4 && p.hasPerf, "last 8 windows measured")

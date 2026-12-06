@@ -53,10 +53,10 @@ enum DetailedBenchmark {
         return phase
     }
 
-    /// The size the game renders at: the "Native rendering: ... scene/output surface WxH" line, or the
-    /// original 1920x1080 when the native patch is off.
+    /// The size the game renders at: the "Native rendering: output ... surface WxH" line (Rosetta: probe.c, native
+    /// build: native_main.c), or the original 1920x1080 when the native patch is off.
     static func renderSurface(log: String) -> (width: Int, height: Int) {
-        for line in log.split(separator: "\n") where line.contains("Native rendering: output selection") {
+        for line in log.split(separator: "\n") where line.contains("Native rendering: output") {
             if let r = line.range(of: #"surface (\d+)x(\d+)"#, options: .regularExpression) {
                 let dims = line[r].dropFirst("surface ".count).split(separator: "x").compactMap { Int($0) }
                 if dims.count == 2 { return (dims[0], dims[1]) }

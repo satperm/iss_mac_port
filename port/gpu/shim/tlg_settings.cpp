@@ -4,6 +4,7 @@
 #include "tlg_orbs.h"
 #include "tlg_graphics.h"
 #include "tlg_view.h"
+#include "tlg_ini_keep.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -361,7 +362,8 @@ bool ResolutionNeedsRestart() {
 
 void Save() {
     const auto& v = Get();
-    FILE* file = std::fopen(Path(), "w");
+    const std::string tmp = std::string(Path()) + ".tmp";
+    FILE* file = std::fopen(tmp.c_str(), "w");
     if (!file) {
         std::printf("Settings: cannot write %s\n", Path());
         return;
@@ -439,7 +441,7 @@ void Save() {
     // Read by run.sh at start.
     std::fprintf(file, "live_resolution=%s\n", v.live_resolution < 0 ? "auto"
                                                   : v.live_resolution ? "1" : "0");
-    std::fclose(file);
+    TlgIni::KeepUnknownKeysAndReplace(file, tmp, Path());
 }
 
 float PresetScale(int preset) {

@@ -13,6 +13,7 @@
 #include <CoreFoundation/CoreFoundation.h>
 #include "tlggpu.h"
 #include "iss_native_resolution.h"
+#include "iss_perf_patches.h"
 unsigned char g_variant_native; /* lifted variants of the native-resolution functions */
 
 extern uint64_t g_ib, g_isize, g_unres_base, g_unres_count;
@@ -49,6 +50,14 @@ static int sfo_value(const char *path, const char *key, char *text, size_t text_
 int native_gpu_enabled;
 static void guest_exit(void) { puts("Native: process finalizer callback reached"); }
 
+/* --timeout <s> (run_macos.sh passes TLG_TIMEOUT; unattended runs): end the process after s seconds, as probe.c's
+ * watchdog does (exit status 142), from a thread of its own (no signals to guest threads). */
+static void *timeout_thread(void *arg) {
+    sleep((unsigned)(uintptr_t)arg);
+    puts("STOP: timeout (--timeout)"); fflush(stdout);
+    _exit(142);
+}
+
 static int main_argc; static char **main_argv;
 static int game_main(int argc, char **argv) {
     if (argc < 2) { fprintf(stderr, "usage: %s boot-linked.bin --app0 dir [--user dir] [--content-profile f]\n", argv[0]); return 2; }
@@ -58,6 +67,11 @@ static int game_main(int argc, char **argv) {
         if (!strcmp(argv[i], "--app0") && i + 1 < argc) app0 = argv[++i];
         else if (!strcmp(argv[i], "--user") && i + 1 < argc) user = argv[++i];
         else if (!strcmp(argv[i], "--content-profile") && i + 1 < argc) content = argv[++i];
+        else if (!strcmp(argv[i], "--timeout") && i + 1 < argc) {
+            const unsigned long seconds = strtoul(argv[++i], NULL, 10);
+            pthread_t t;
+            if (seconds && !pthread_create(&t, NULL, timeout_thread, (void *)(uintptr_t)seconds)) pthread_detach(t);
+        }
     }
     native_install_fault_handler();
     tlggpu_register_kernel();
@@ -124,6 +138,10 @@ static int game_main(int argc, char **argv) {
         }
         memcpy(image + rel[i].target, &value, 8);
     }
+    /* The launcher's quality preset and shadow detail (TLG_PERF_MODE, TLG_SHADOW_CASCADES) are partly data (the game's
+     * quality ladder row) the lifted code reads at run time: write that here. Their code parts are already in the
+     * lifted build (build_from_game.sh runs prepatch; run_macos.sh keys the cache on the settings that change code). */
+    if (native_gpu_enabled) iss_perf_data_patches(image, size);
     {   /* Native resolution (probe.c install_iss_native_resolution): ini iss_native_output/percent,
          * TLG_NATIVE_OUTPUT, TLG_RENDER_SCALE; the lifted variant functions read the patched sites live. */
         const char *cp = getenv("TLG_CONFIG"); FILE *cf = fopen(cp && *cp ? cp : "tlg.ini", "r");
