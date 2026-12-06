@@ -504,6 +504,60 @@ int PS4_SYSV_ABI sceGnmDestroyWorkloadStream() {
     return ORBIS_OK;
 }
 
+// tlg: TLG_ACB_CHECK=1 (#206): walk each compute submission's PM4 headers on the game side when it is submitted
+// (=2: also one level of INDIRECT_BUFFER, reading the guest addresses the packets name). A bad header found here means the game's own commands were not (yet) written
+// when the queue was rung; a clean submission that the GPU process later finds bad means the memory changed after
+// the submit (reused too early).
+namespace {
+struct AcbCheckRing { VAddr base = 0; u32 size_dw = 0; u32 offs = 0; };
+std::array<AcbCheckRing, 66> acb_check_rings;
+bool AcbCheckOn() {
+    static const bool on = [] { const char* v = std::getenv("TLG_ACB_CHECK"); return v && (*v == '1' || *v == '2'); }();
+    return on;
+}
+bool AcbCheckWalk(const u32* p, u32 count_dw, u32 vqid, const char* where, u32 start, int depth) {
+    static std::atomic<u32> bad_logged{0};
+    for (u32 i = 0; i < count_dw;) {
+        const u32 h = p[i];
+        const u32 type = h >> 30;
+        if (type == 2) { ++i; continue; }
+        if (type != 3) {
+            if (bad_logged.fetch_add(1) < 20) {
+                std::printf("ACB check: queue %u, %s: not a PM4 packet at submit (dword %u of %u, from %u): %08x %08x %08x %08x\n",
+                            vqid, where, i, count_dw, start, h, i + 1 < count_dw ? p[i + 1] : 0, i + 2 < count_dw ? p[i + 2] : 0,
+                            i + 3 < count_dw ? p[i + 3] : 0);
+                std::fflush(stdout);
+            }
+            return false;
+        }
+        const u32 len = ((h >> 16) & 0x3fff) + 2;
+        const u32 opcode = (h >> 8) & 0xff;
+        static const bool walk_ib = [] { const char* v = std::getenv("TLG_ACB_CHECK"); return v && *v == '2'; }();
+        if (walk_ib && opcode == 0x3f && depth == 0 && i + 3 < count_dw) {   // INDIRECT_BUFFER (=2): addr lo, hi, size
+            const VAddr ib = (VAddr(p[i + 2] & 0xffff) << 32) | (p[i + 1] & ~3u);
+            const u32 ib_dw = p[i + 3] & 0xfffff;
+            if (ib && ib_dw) AcbCheckWalk(reinterpret_cast<const u32*>(ib), ib_dw, vqid, "indirect buffer", 0, 1);
+        }
+        i += len;
+    }
+    return true;
+}
+void AcbCheckSubmit(u32 gnm_vqid, u32 next_offs_dw) {
+    if (gnm_vqid >= acb_check_rings.size()) return;
+    auto& r = acb_check_rings[gnm_vqid];
+    if (!r.base || !r.size_dw) return;
+    const u32 from = r.offs % r.size_dw, to = next_offs_dw % r.size_dw;
+    const u32* ring = reinterpret_cast<const u32*>(r.base);
+    if (to >= from) {
+        AcbCheckWalk(ring + from, to - from, gnm_vqid, "ring", from, 0);
+    } else {   // wrapped: the two parts
+        AcbCheckWalk(ring + from, r.size_dw - from, gnm_vqid, "ring (end)", from, 0);
+        AcbCheckWalk(ring, to, gnm_vqid, "ring (start)", 0, 0);
+    }
+    r.offs = next_offs_dw;
+}
+} // namespace
+
 void PS4_SYSV_ABI sceGnmDingDong(u32 gnm_vqid, u32 next_offs_dw) {
     HLE_TRACE;
     LOG_DEBUG(Lib_GnmDriver, "vqid {}, offset_dw {}", gnm_vqid, next_offs_dw);
@@ -513,6 +567,9 @@ void PS4_SYSV_ABI sceGnmDingDong(u32 gnm_vqid, u32 next_offs_dw) {
     }
 
     std::scoped_lock lk{m_submit_lock};
+    if (AcbCheckOn()) [[unlikely]] {
+        AcbCheckSubmit(gnm_vqid, next_offs_dw);
+    }
     if (TlgSplit::Remote()) {
         // The compute work is queued first, then the wait (bloodborne_mac_port #18): a graphics
         // WAIT_REG_MEM after SubmitDone can wait for a label this compute work writes.
@@ -1491,7 +1548,11 @@ int PS4_SYSV_ABI sceGnmMapComputeQueue(u32 pipe_id, u32 queue_id, VAddr ring_bas
                                      ring_size_dw,
                                      VAddr(ring_base_addr),
                                      reinterpret_cast<u64>(read_ptr_addr)};
-        return static_cast<int>(TlgSplit::Request(&record, &record.slot));
+        const int gnm_vqid = static_cast<int>(TlgSplit::Request(&record, &record.slot));
+        if (AcbCheckOn() && gnm_vqid > 0 && static_cast<size_t>(gnm_vqid) < acb_check_rings.size()) {
+            acb_check_rings[gnm_vqid] = {VAddr(ring_base_addr), ring_size_dw, 0};
+        }
+        return gnm_vqid;
     }
 
     GnmDriverDrainAsyncSubmits();
@@ -1504,6 +1565,9 @@ int PS4_SYSV_ABI sceGnmMapComputeQueue(u32 pipe_id, u32 queue_id, VAddr ring_bas
 
     const auto& queue = liverpool->asc_queues[vqid];
     *queue.read_addr = 0u;
+    if (AcbCheckOn() && gnm_vqid < acb_check_rings.size()) {
+        acb_check_rings[gnm_vqid] = {VAddr(ring_base_addr), ring_size_dw, 0};
+    }
 
     return gnm_vqid;
 }

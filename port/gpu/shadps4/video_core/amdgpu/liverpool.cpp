@@ -1997,6 +1997,27 @@ static void AcbPacket(const char* what) {
     }
 }
 
+// tlg: #206: a compute queue packet that is not a PM4 packet (zeros on a base M5 in the native build, 30 s after a
+// load) used to stop the game (UNREACHABLE). It is logged with what surrounds it and the rest of that submission is
+// skipped: at worst one frame misses some compute work. TLG_ACB_STRICT=1 keeps the old stop.
+static bool AcbGarbage(const char* why, u32 vqid, bool indirect, const u32* at, size_t left_dw, VAddr base,
+                       u32 read_dw, u32 ring_dw) {
+    static const bool strict = [] {
+        const char* v = std::getenv("TLG_ACB_STRICT");
+        return v && *v == '1';
+    }();
+    static std::atomic<u32> logged{0};
+    if (logged.fetch_add(1, std::memory_order_relaxed) < 20) {
+        std::printf("Compute queue %u: %s at dword %llu of %s (%zu dwords left, read %u of %u):", vqid, why,
+                    (unsigned long long)((reinterpret_cast<VAddr>(at) - base) / 4),
+                    indirect ? "an indirect buffer" : "the ring", left_dw, read_dw, ring_dw);
+        for (size_t i = 0; i < left_dw && i < 12; ++i) std::printf(" %08x", at[i]);
+        std::printf("%s\n", strict ? "" : "; rest of the submission skipped");
+        std::fflush(stdout);
+    }
+    return !strict;
+}
+
 template <bool is_indirect>
 Liverpool::Task Liverpool::ProcessCompute(std::span<const u32> acb, u32 vqid, u64 flips_before) {
     FIBER_ENTER(acb_task_name[vqid]);
@@ -2074,6 +2095,14 @@ Liverpool::Task Liverpool::ProcessCompute(std::span<const u32> acb, u32 vqid, u6
 
         if (header->type != 3) {
             // No other types of packets were spotted so far
+            if (AcbGarbage("not a PM4 packet", vqid, is_indirect, acb.data(), acb.size(), base_addr,
+                           is_indirect ? 0u : *queue.read_addr, is_indirect ? 0u : queue.ring_size_dw)) {
+                if constexpr (!is_indirect) {
+                    *queue.read_addr += static_cast<u32>(acb.size());
+                    *queue.read_addr %= queue.ring_size_dw;
+                }
+                break;
+            }
             UNREACHABLE_MSG("Invalid PM4 type {}", header->type.Value());
         }
 
@@ -2429,6 +2458,11 @@ Liverpool::Task Liverpool::ProcessCompute(std::span<const u32> acb, u32 vqid, u6
             break;
         }
         default:
+            if (AcbGarbage("unknown PM4 opcode", vqid, is_indirect, acb.data(), acb.size(), base_addr,
+                           is_indirect ? 0u : *queue.read_addr, is_indirect ? 0u : queue.ring_size_dw)) {
+                next_dw_off = static_cast<u32>(acb.size());   // skip the rest of the submission
+                break;
+            }
             UNREACHABLE_MSG("Unknown PM4 type 3 opcode {:#x} with count {}",
                             static_cast<u32>(opcode), header->type3.NumWords());
         }
