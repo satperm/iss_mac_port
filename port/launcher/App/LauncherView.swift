@@ -489,7 +489,7 @@ private struct CrashReportView: View {
 #if LAUNCHER_SNAPSHOT
 private let glassAvailable = false
 #else
-private var glassAvailable: Bool { if #available(macOS 26.0, *), glassAvailable { true } else { false } }
+private var glassAvailable: Bool { if #available(macOS 26.0, *) { true } else { false } }
 #endif
 
 private extension View {
