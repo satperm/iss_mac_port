@@ -168,8 +168,11 @@ static ABI int64_t posix_time(int64_t *out) { int64_t t=(int64_t)time(NULL); if 
 static ABI int32_t get_pagesize(void) { return PAGE; }
 static ABI int32_t get_pid(void) { return 1000; }
 static ABI int32_t yield(void) { sched_yield(); return 0; }
+/* gpu/tlggpu.h: lets the GPU finish before _exit (weak: tests link the runtime without it). */
+extern int tlggpu_quiesce(unsigned timeout_ms) __attribute__((weak_import));
 static ABI __attribute__((noreturn)) void hard_exit(int status) {
     printf("Runtime: guest requested _exit(%d)\n",status);
+    if (tlggpu_quiesce) tlggpu_quiesce(2000);
     runtime_report();
     fflush(stdout);
     _exit(status);

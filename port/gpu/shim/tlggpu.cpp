@@ -371,6 +371,7 @@ extern "C" int tlggpu_init(const TlgGpuConfig* config) {
             SDL_Delay(2);
         }
         LOG_INFO(Frontend, "Window closed by user");
+        tlggpu_quiesce(2000);
         runtime_report();
         std::fflush(stdout);
         TlgPerf::Stop(); // _Exit bypasses atexit; finish diagnostics on normal window close.
@@ -396,6 +397,7 @@ extern "C" int tlggpu_init(const TlgGpuConfig* config) {
                     return;
                 }
                 LOG_INFO(Frontend, "Window closed by user");
+                tlggpu_quiesce(2000);
                 runtime_report();
                 std::fflush(stdout);
                 TlgPerf::Stop();
@@ -745,6 +747,41 @@ extern "C" void tlggpu_register_kernel(void) {
     Core::Loader::SymbolsResolver resolver;
     Libraries::Kernel::RegisterEventQueue(&resolver);
     Libraries::AvPlayer::RegisterLib(&resolver);
+}
+
+// tlg: the exits that skip destructors (_Exit/_exit) first let the GPU finish (tlggpu.h). The wait
+// runs on its own thread so that a driver that never returns cannot keep the process alive: after
+// timeout_ms the caller exits anyway. One wait at a time; later callers wait for the same result.
+extern "C" int tlggpu_quiesce(unsigned timeout_ms) {
+    if (!presenter) return 0;
+    struct State {
+        std::mutex mutex;
+        std::condition_variable cv;
+        bool done = false;
+    };
+    static State* state = [] {
+        auto* s = new State; // leaked on purpose: the waiter may outlive any caller
+        std::thread([s] {
+            const auto started = std::chrono::steady_clock::now();
+            presenter->WaitGpuIdle();
+            std::printf("GPU: idle before exit after %lld ms\n",
+                        static_cast<long long>(std::chrono::duration_cast<std::chrono::milliseconds>(
+                                                   std::chrono::steady_clock::now() - started)
+                                                   .count()));
+            std::fflush(stdout);
+            std::scoped_lock lock{s->mutex};
+            s->done = true;
+            s->cv.notify_all();
+        }).detach();
+        return s;
+    }();
+    std::unique_lock lock{state->mutex};
+    if (state->cv.wait_for(lock, std::chrono::milliseconds(timeout_ms), [] { return state->done; })) {
+        return 1;
+    }
+    std::printf("GPU: still busy %u ms after the exit request; exiting anyway\n", timeout_ms);
+    std::fflush(stdout);
+    return 0;
 }
 
 extern "C" uintptr_t tlggpu_resolve(const char* scoped_nid) {
