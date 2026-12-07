@@ -121,12 +121,19 @@ inline bool NanGuard() {
     return enabled;
 }
 
+/// Doubles lowered to f32 convert their exponents the right way (lower_fp64_to_fp32.cpp: the old constants
+/// had the wrong sign; round trips cancelled, real doubles came out garbled). TLG_FP64_EXP_FIX=0/1; default on.
+inline bool Fp64ExpFix() {
+    static const bool enabled = Detail::EnvFlag("TLG_FP64_EXP_FIX", &Detail::AlwaysOn);
+    return enabled;
+}
+
 inline std::uint32_t ShaderBinarySalt() {
     return (SmallGroupLdsBarriers() ? 1u : 0u) | (MultiWaveLdsBarriers() ? 2u : 0u) |
            (LdsUniformReadLane() ? 4u : 0u) | (WholeQuadMode() ? 0u : 8u) |
            (LaneDivergence() ? 16u : 0u) | (ReadFirstLaneAll() ? 32u : 0u) |
            (DynamicBufferStride() ? 64u : 0u) | (NanGuard() ? 0u : 128u) |
-           (WaveMemoryBarriers() ? 0u : 256u);
+           (WaveMemoryBarriers() ? 0u : 256u) | (Fp64ExpFix() ? 512u : 0u);
 }
 
 /// One line per switch with its state (shown once, when the GPU starts). Takes the logger as a
@@ -145,6 +152,7 @@ inline void LogStates(Log&& log) {
         "workgroup barriers after buffer stores in uniform loops (wave-internal exchanges)");
     log("TLG_DYNAMIC_STRIDE", DynamicBufferStride(),
         "compute buffer strides read from the bound V#, not compiled in");
+    log("TLG_FP64_EXP_FIX", Fp64ExpFix(), "f64 <-> f32 lowering converts exponents correctly");
 }
 
 } // namespace Shader::Toggles
