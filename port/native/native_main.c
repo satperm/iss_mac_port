@@ -253,7 +253,8 @@ static int game_main(int argc, char **argv) {
     fail("entry returned");
 }
 
-static void *game_thread(void *p) { (void)p; exit(game_main(main_argc, main_argv)); return NULL; }
+/* Named so the Perf line counts the game's main thread apart from the unnamed system threads. */
+static void *game_thread(void *p) { (void)p; pthread_setname_np("tlg:GameMain"); exit(game_main(main_argc, main_argv)); return NULL; }
 int main(int argc, char **argv) {
     setvbuf(stdout, NULL, _IONBF, 0);
     main_argc = argc; main_argv = argv;
