@@ -41,6 +41,10 @@ uint64_t g_unres_base, g_unres_count;
 char (*g_import_names)[128];
 static __thread Ctx *t_ctx;
 static __thread void *t_tls;
+static __thread uint64_t t_hle_caller;
+/* runtime_thread.c (weak there): the guest return address of the HLE call running on this thread, as an
+ * image offset (the Rosetta build reads it from the ABI frame). */
+uint64_t runtime_guest_caller(void) { return t_hle_caller && t_hle_caller - g_ib < g_isize ? t_hle_caller - g_ib : t_hle_caller; }
 static __thread unsigned long long n_hle, n_guest; /* per thread: a shared atomic cost ~2% of the main thread */
 
 void native_set_tls(void *base) { t_tls = base; if (t_ctx) t_ctx->fs_base = (uint64_t)base; }
@@ -107,7 +111,12 @@ void rt_dispatch(Ctx *c, uint64_t t) {
         fflush(NULL); _exit(31);
     }
     ++n_hle;
+    /* The guest caller of this HLE function (its return address on the guest stack), for the wait
+     * statistics' caller column (runtime_guest_caller); restored after, as HLE can call guest code. */
+    const uint64_t outer_caller = t_hle_caller;
+    t_hle_caller = *(const uint64_t *)(uintptr_t)c->rsp;
     native_hle_invoke((void *)(uintptr_t)t, c);
+    t_hle_caller = outer_caller;
     c->rsp += 8; /* the host function's ret */
 }
 /* A host (runtime) call into guest code: on this thread's context, a sentinel return address. */
