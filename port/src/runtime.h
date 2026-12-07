@@ -77,6 +77,8 @@ int64_t runtime_file_open(const char *path, int flags, int mode);
 int64_t runtime_file_close(int fd);
 int64_t runtime_file_read(int fd, void *buffer, uint64_t size);
 int64_t runtime_file_pread(int fd, void *buffer, uint64_t size, int64_t offset);
+void runtime_cutscene_attach(unsigned char *image);
+int runtime_cutscene_find(int stop_them, char *first_name, size_t size);
 int64_t runtime_file_write(int fd, const void *buffer, uint64_t size);
 int64_t runtime_file_lseek(int fd, int64_t offset, int whence);
 int64_t runtime_file_stat(const char *path, void *guest_stat);

@@ -227,6 +227,7 @@ static int game_main(int argc, char **argv) {
     runtime_thread_attach_main();
     runtime_set_procparam(image + procparam);
     if (native_gpu_enabled) tlggpu_set_guest_image((uintptr_t)image, rsize);
+    runtime_cutscene_attach((unsigned char *)image);
     if (native_gpu_enabled) {   /* draw distance menu (probe.c install_view_tuning): data via tlg_view_attach, code via hooks */
         int native_view_signature(const unsigned char *image, uint64_t size); void tlg_view_attach(unsigned char *guest_image);
         if (native_view_signature(image, size)) { tlg_view_attach(image); puts("Draw distance: ready (lifted hooks)"); }
