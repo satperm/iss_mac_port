@@ -260,7 +260,10 @@ static WaitBucket wait_buckets[WAIT_BUCKETS];
 static int wait_bucket_lock;
 /* The native build (native/rt_arm64.c) defines it: the guest caller of the running HLE call as an image
  * offset; its ABI frames are host frames whose return address is the dispatcher. */
-uint64_t runtime_guest_caller(void) __attribute__((weak));
+/* The native build (native/rt_arm64.c) overrides this with the guest return address of the current HLE call.
+   A weak definition, not a weak reference: Mach-O links fail on an undefined weak reference without -U. */
+#define GUEST_CALLER_NONE UINT64_MAX
+__attribute__((weak)) uint64_t runtime_guest_caller(void) { return GUEST_CALLER_NONE; }
 static void wait_breakdown_add(uint64_t tid,const char *kind,const char *name,uint64_t rip,uint64_t ns) {
     uint64_t h=tid*0x9E3779B97F4A7C15ull^(uint64_t)(uintptr_t)kind^rip*31;
     for (const char *p=name;p && *p;++p) h=h*131+(unsigned char)*p;
@@ -351,7 +354,8 @@ void runtime_wait_slot_end(RuntimeWait *w) {
             /* The guest caller: the return address above the marked ABI function's frame (that
              * function is still running: the wait ends before it returns). */
             const uintptr_t frame=w->level[0].frame;
-            const uint64_t rip=runtime_guest_caller ? runtime_guest_caller() : frame ? *(const uint64_t *)(frame+8) : 0;
+            const uint64_t guest=runtime_guest_caller();
+            const uint64_t rip=guest!=GUEST_CALLER_NONE ? guest : frame ? *(const uint64_t *)(frame+8) : 0;
             wait_breakdown_add(os_thread_id(),w->level[0].kind,w->level[0].name,rip,spent);
         }
         if (spent>w->wait_max_ns) {
@@ -434,7 +438,7 @@ static void *wait_stats_monitor(void *argument) {
                 /* Native build: the caller is a return address in liblifted, whose functions are
                  * exported as L_<guest offset>: name it (the Rosetta build prints the guest address). */
                 char where[96]=""; Dl_info dl;
-                if (runtime_guest_caller) snprintf(where,sizeof(where)," (eboot+0x%llx)",(unsigned long long)copy[best].rip);
+                if (runtime_guest_caller()!=GUEST_CALLER_NONE) snprintf(where,sizeof(where)," (eboot+0x%llx)",(unsigned long long)copy[best].rip);
                 else if (dladdr((const void *)(uintptr_t)copy[best].rip,&dl) && dl.dli_sname)
                     snprintf(where,sizeof(where)," (%s+0x%llx)",dl.dli_sname,
                              (unsigned long long)(copy[best].rip-(uint64_t)(uintptr_t)dl.dli_saddr));
