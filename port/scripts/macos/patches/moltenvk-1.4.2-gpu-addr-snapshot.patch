@@ -1,0 +1,352 @@
+diff --git a/MoltenVK/MoltenVK/Commands/MVKCommandBuffer.h b/MoltenVK/MoltenVK/Commands/MVKCommandBuffer.h
+index c8d4368..e66d594 100644
+--- a/MoltenVK/MoltenVK/Commands/MVKCommandBuffer.h
++++ b/MoltenVK/MoltenVK/Commands/MVKCommandBuffer.h
+@@ -444,6 +444,9 @@ public:
+ 	/** Copy the bytes to a temporary MTLBuffer that will be returned to a pool after the command buffer is finished. */
+ 	const MVKMTLBufferAllocation* copyToTempMTLBufferAllocation(const void* bytes, NSUInteger length, bool isDedicated = false);
+ 
++	/** Keeps the MTLBuffers of the GPU-addressable buffer snapshot alive until the Metal command buffer completes. */
++	void retainUntilCompleted(const std::shared_ptr<const MVKGPUAddressableSnapshot>& gpuAddressable);
++
+     /** Returns the command encoding pool. */
+     MVKCommandEncodingPool* getCommandEncodingPool();
+ 
+@@ -545,6 +548,7 @@ protected:
+ 	VkRect2D _renderArea;
+ 	MVKCommand* _lastMultiviewPassCmd;
+     MVKActivatedQueries* _pActivatedQueries;
++	std::shared_ptr<const MVKGPUAddressableSnapshot> _retainedGPUAddressable;
+ 	MVKSmallVector<GPUCounterQuery, 16> _timestampStageCounterQueries;
+ 	MVKSmallVector<VkClearValue, kMVKDefaultAttachmentCount> _clearValues;
+ 	MVKSmallVector<MVKImageView*, kMVKDefaultAttachmentCount> _attachments;
+diff --git a/MoltenVK/MoltenVK/Commands/MVKCommandBuffer.mm b/MoltenVK/MoltenVK/Commands/MVKCommandBuffer.mm
+index 8da0d3c..5fee123 100644
+--- a/MoltenVK/MoltenVK/Commands/MVKCommandBuffer.mm
++++ b/MoltenVK/MoltenVK/Commands/MVKCommandBuffer.mm
+@@ -431,6 +431,7 @@ void MVKCommandEncoder::beginEncoding(id<MTLCommandBuffer> mtlCmdBuff, MVKComman
+     _canUseLayeredRendering = false;
+ 
+     _mtlCmdBuffer = mtlCmdBuff;        // not retained
++	_retainedGPUAddressable.reset();
+ 
+ 	_cmdBuffer->setMetalObjectLabel(_mtlCmdBuffer, _cmdBuffer->_debugName);
+ }
+@@ -465,6 +466,7 @@ void MVKCommandEncoder::encodeCommandsImpl(MVKCommand* command) {
+ void MVKCommandEncoder::endEncoding() {
+ 	endCurrentMetalEncoding();
+ 	finishQueries();
++	_retainedGPUAddressable.reset();
+ }
+ 
+ void MVKCommandEncoder::encodeSecondary(MVKCommandBuffer* secondaryCmdBuffer) {
+@@ -1477,6 +1479,15 @@ void MVKCommandEncoder::addActivatedQueries(MVKQueryPool* pQueryPool, uint32_t q
+     }
+ }
+ 
++// Queue submissions may use Metal command buffers with unretained references, and an app may
++// destroy a GPU-addressable buffer that no command uses while this command buffer is still running.
++void MVKCommandEncoder::retainUntilCompleted(const std::shared_ptr<const MVKGPUAddressableSnapshot>& gpuAddressable) {
++	if ( !gpuAddressable || gpuAddressable == _retainedGPUAddressable ) { return; }
++	_retainedGPUAddressable = gpuAddressable;
++	std::shared_ptr<const MVKGPUAddressableSnapshot> retained = gpuAddressable;
++	[_mtlCmdBuffer addCompletedHandler: ^(id<MTLCommandBuffer> mtlCmdBuff) { (void)retained; }];
++}
++
+ // Register a command buffer completion handler that finishes each activated query.
+ // Ownership of the collection of activated queries is passed to the handler.
+ void MVKCommandEncoder::finishQueries() {
+diff --git a/MoltenVK/MoltenVK/Commands/MVKCommandEncoderState.h b/MoltenVK/MoltenVK/Commands/MVKCommandEncoderState.h
+index 25e6017..fc6dab9 100644
+--- a/MoltenVK/MoltenVK/Commands/MVKCommandEncoderState.h
++++ b/MoltenVK/MoltenVK/Commands/MVKCommandEncoderState.h
+@@ -149,6 +149,15 @@ struct MVKUseResourceHelper {
+ 	};
+ 	MVKOnePerEnumEntry<Entry, MVKResourceUsageStages> entries;
+ 	std::unordered_map<id<MTLResource>, ResourceInfo> used;
++	/** GPU-addressable buffers to use read-write in every stage of this encoder, after the other resources. */
++	std::shared_ptr<const MVKGPUAddressableSnapshot> gpuAddressable;
++	MVKResourceUsageStages gpuAddressableStages = MVKResourceUsageStages::None;
++	bool gpuAddressablePending = false;
++	bool gpuAddressableUsed = false;
++	/** Requests the bulk use of the GPU-addressable buffers on this encoder for the given stage. */
++	void addGPUAddressable(std::shared_ptr<const MVKGPUAddressableSnapshot> snapshot, MVKResourceUsageStages stage);
++	bool coveredByGPUAddressable(id<MTLResource> resource, MVKResourceUsageStages stage);
++	void reset();
+ 	/** Add a resource to the list of resources to use. */
+ 	void add(id<MTLResource> resource, MVKResourceUsageStages stage, bool write);
+ 	/**
+@@ -234,12 +243,12 @@ struct MVKMetalSharedCommandEncoderState {
+ 	/** Storage for tracking which objects need to have useResource called on them. */
+ 	MVKUseResourceHelper _useResource;
+ 
+-	/** Which GPU addressable resources have been added to `_useResource`. */
++	/** iss_mac_port: stock path (MVK_TLG_GPU_ADDR_SNAPSHOT=0): which GPU addressable resources have been added to `_useResource`. */
+ 	MVKResourceUsageStages _gpuAddressableResourceStages;
+ 
+ 	void reset() {
+ 		_gpuAddressableResourceStages = MVKResourceUsageStages::None;
+-		_useResource.used.clear();
++		_useResource.reset();
+ 	}
+ };
+ 
+diff --git a/MoltenVK/MoltenVK/Commands/MVKCommandEncoderState.mm b/MoltenVK/MoltenVK/Commands/MVKCommandEncoderState.mm
+index a71800a..05c80ad 100644
+--- a/MoltenVK/MoltenVK/Commands/MVKCommandEncoderState.mm
++++ b/MoltenVK/MoltenVK/Commands/MVKCommandEncoderState.mm
+@@ -651,12 +651,22 @@ static void bindMetalResources(id<MTLCommandEncoder> encoder,
+ 	executeBindOps(encoder, mvkEncoder, common, implicitBufferData, resources.bindScript.ops.contents(), useResourceStage, exists, bindings, binder);
+ 
+ 	MVKMetalSharedCommandEncoderState& mtlShared = mvkEncoder.getState().mtlShared();
+-	if (resources.usesPhysicalStorageBufferAddresses && !isCompatible(mtlShared._gpuAddressableResourceStages, useResourceStage)) {
+-		if (mtlShared._gpuAddressableResourceStages == MVKResourceUsageStages::None)
+-			mtlShared._gpuAddressableResourceStages = useResourceStage;
+-		else
+-			mtlShared._gpuAddressableResourceStages = combineStages(mtlShared._gpuAddressableResourceStages, useResourceStage);
+-		mvkEncoder.getDevice()->encodeGPUAddressableBuffers(mtlShared._useResource, useResourceStage);
++	// iss_mac_port (KhronosGroup/MoltenVK#2902): MVK_TLG_GPU_ADDR_SNAPSHOT=1 (default) declares the
++	// GPU-addressable buffers with one bulk useResources per encoder and retains them until the command
++	// buffer completes; 0 = stock per-buffer walk.
++	static const bool tlgGPUAddrSnapshot = [] { const char* e = getenv("MVK_TLG_GPU_ADDR_SNAPSHOT"); return !(e && *e == '0'); }();
++	if (!tlgGPUAddrSnapshot) {
++		if (resources.usesPhysicalStorageBufferAddresses && !isCompatible(mtlShared._gpuAddressableResourceStages, useResourceStage)) {
++			if (mtlShared._gpuAddressableResourceStages == MVKResourceUsageStages::None)
++				mtlShared._gpuAddressableResourceStages = useResourceStage;
++			else
++				mtlShared._gpuAddressableResourceStages = combineStages(mtlShared._gpuAddressableResourceStages, useResourceStage);
++			mvkEncoder.getDevice()->encodeGPUAddressableBuffers(mtlShared._useResource, useResourceStage);
++		}
++	} else if (resources.usesPhysicalStorageBufferAddresses) {
++		std::shared_ptr<const MVKGPUAddressableSnapshot> gpuAddressable = mvkEncoder.getDevice()->getGPUAddressableSnapshot();
++		mvkEncoder.retainUntilCompleted(gpuAddressable);
++		mtlShared._useResource.addGPUAddressable(std::move(gpuAddressable), useResourceStage);
+ 	}
+ 
+ 	const MVKShaderStageResourceBinding& resourceCounts = common._layout->getResourceCounts().stages[vkStage];
+@@ -866,7 +876,39 @@ static bool isCompatible(MVKUseResourceHelper::ResourceInfo current, MVKUseResou
+ 	return isCompatible(current.stages, add.stages);
+ }
+ 
++static MVKResourceUsageStages widenStages(MVKResourceUsageStages current, MVKResourceUsageStages add) {
++	return current == MVKResourceUsageStages::None ? add : combineStages(current, add);
++}
++
++void MVKUseResourceHelper::addGPUAddressable(std::shared_ptr<const MVKGPUAddressableSnapshot> snapshot, MVKResourceUsageStages stage) {
++	bool changed = snapshot != gpuAddressable;
++	if (changed) { gpuAddressable = std::move(snapshot); }
++	MVKResourceUsageStages stages = widenStages(gpuAddressableStages, stage);
++	changed |= stages != gpuAddressableStages;
++	gpuAddressableStages = stages;
++	if (changed && gpuAddressable && !gpuAddressable->buffers.empty()) { gpuAddressablePending = true; }
++}
++
++bool MVKUseResourceHelper::coveredByGPUAddressable(id<MTLResource> resource, MVKResourceUsageStages stage) {
++	if ( !gpuAddressableUsed || !gpuAddressable || !gpuAddressable->contains(resource) ) { return false; }
++	MVKResourceUsageStages stages = widenStages(gpuAddressableStages, stage);
++	if (stages != gpuAddressableStages) {
++		gpuAddressableStages = stages;
++		gpuAddressablePending = true;
++	}
++	return true;
++}
++
++void MVKUseResourceHelper::reset() {
++	used.clear();
++	gpuAddressable.reset();
++	gpuAddressableStages = MVKResourceUsageStages::None;
++	gpuAddressablePending = false;
++	gpuAddressableUsed = false;
++}
++
+ void MVKUseResourceHelper::add(id<MTLResource> resource, MVKResourceUsageStages stage, bool write) {
++	if (coveredByGPUAddressable(resource, stage)) { return; }
+ 	ResourceInfo info { stage, write, true };
+ 	auto res = used.emplace(resource, info);
+ 	if (res.second || !isCompatible(res.first->second, info)) {
+@@ -881,6 +923,7 @@ void MVKUseResourceHelper::add(id<MTLResource> resource, MVKResourceUsageStages
+ }
+ 
+ void MVKUseResourceHelper::addImmediate(id<MTLResource> resource, id<MTLCommandEncoder> enc, MVKResourceBinder::UseResource func, MVKResourceUsageStages stage, bool write) {
++	if (coveredByGPUAddressable(resource, stage)) { return; }
+ 	ResourceInfo info { stage, write, false };
+ 	auto res = used.emplace(resource, info);
+ 	if (res.second || !isCompatible(res.first->second, info)) {
+@@ -916,6 +959,16 @@ void MVKUseResourceHelper::bindAndResetGraphics(id<MTLRenderCommandEncoder> enco
+ 			entry.readWrite.clear();
+ 		}
+ 	}
++	if (gpuAddressablePending) {
++		MVKResourceUsageStages stages = gpuAddressableStages;
++		for (auto& use : used) {
++			if (gpuAddressable->contains(use.first)) { stages = widenStages(stages, use.second.stages); }
++		}
++		gpuAddressableStages = stages;
++		[encoder useResources:gpuAddressable->buffers.data() count:gpuAddressable->buffers.size() usage:MTLResourceUsageReadWrite stages:getMTLStages(stages)];
++		gpuAddressablePending = false;
++		gpuAddressableUsed = true;
++	}
+ }
+ void MVKUseResourceHelper::bindAndResetCompute(id<MTLComputeCommandEncoder> encoder) {
+ 	Entry& entry = entries[MVKResourceUsageStages::Compute];
+@@ -932,6 +985,11 @@ void MVKUseResourceHelper::bindAndResetCompute(id<MTLComputeCommandEncoder> enco
+ 		assert(entries.elements[i].read.empty());
+ 		assert(entries.elements[i].readWrite.empty());
+ 	}
++	if (gpuAddressablePending) {
++		[encoder useResources:gpuAddressable->buffers.data() count:gpuAddressable->buffers.size() usage:MTLResourceUsageReadWrite];
++		gpuAddressablePending = false;
++		gpuAddressableUsed = true;
++	}
+ }
+ 
+ #pragma mark - MVKVulkanCommonCommandEncoderState
+diff --git a/MoltenVK/MoltenVK/GPUObjects/MVKBuffer.mm b/MoltenVK/MoltenVK/GPUObjects/MVKBuffer.mm
+index a00c09b..bf3e004 100644
+--- a/MoltenVK/MoltenVK/GPUObjects/MVKBuffer.mm
++++ b/MoltenVK/MoltenVK/GPUObjects/MVKBuffer.mm
+@@ -81,7 +81,9 @@ VkResult MVKBuffer::bindDeviceMemory(MVKDeviceMemory* mvkMem, VkDeviceSize memOf
+ 
+ 	propagateDebugName();
+ 
+-	return _deviceMemory ? _deviceMemory->addBuffer(this) : VK_SUCCESS;
++	VkResult rslt = _deviceMemory ? _deviceMemory->addBuffer(this) : VK_SUCCESS;
++	if (mvkIsAnyFlagEnabled(getUsage(), VK_BUFFER_USAGE_2_SHADER_DEVICE_ADDRESS_BIT)) { _device->markGPUAddressableBuffersDirty(); }
++	return rslt;
+ }
+ 
+ VkResult MVKBuffer::bindDeviceMemory2(const VkBindBufferMemoryInfo* pBindInfo) {
+diff --git a/MoltenVK/MoltenVK/GPUObjects/MVKDevice.h b/MoltenVK/MoltenVK/GPUObjects/MVKDevice.h
+index 534a414..9f029b1 100644
+--- a/MoltenVK/MoltenVK/GPUObjects/MVKDevice.h
++++ b/MoltenVK/MoltenVK/GPUObjects/MVKDevice.h
+@@ -28,6 +28,8 @@
+ #include "MVKOSExtensions.h"
+ #include "mvk_datatypes.hpp"
+ #include <shared_mutex>
++#include <memory>
++#include <vector>
+ #include <string>
+ #include <mutex>
+ #include <os/lock.h>
+@@ -650,6 +652,16 @@ public:
+ 	}
+ };
+ 
++/**
++ * The MTLBuffers of every GPU-addressable buffer, retained, listed once for bulk useResources.
++ * The list is sorted, so it also answers membership lookups.
++ */
++struct MVKGPUAddressableSnapshot {
++	std::vector<id<MTLResource>> buffers;
++	bool contains(id<MTLResource> resource) const;
++	~MVKGPUAddressableSnapshot();
++};
++
+ /** Represents a Vulkan logical GPU device, associated with a physical device. */
+ class MVKDevice : public MVKDispatchableVulkanAPIObject {
+ 
+@@ -867,9 +879,15 @@ public:
+ 
+ #pragma mark Operations
+ 
+-	/** Tell the GPU to be ready to use any of the GPU-addressable buffers. */
++	/** Returns the current list of GPU-addressable MTLBuffers, rebuilding it after buffers were added, bound or removed. */
++	std::shared_ptr<const MVKGPUAddressableSnapshot> getGPUAddressableSnapshot();
++
++	/** iss_mac_port: stock path. Tell the GPU to be ready to use any of the GPU-addressable buffers. */
+ 	void encodeGPUAddressableBuffers(MVKUseResourceHelper& resources, MVKResourceUsageStages stage);
+ 
++	/** Marks the GPU-addressable buffer list as needing a rebuild. */
++	void markGPUAddressableBuffersDirty();
++
+ 	/** Adds the specified host semaphore to be woken upon device loss. */
+ 	void addSemaphore(MVKSemaphoreImpl* sem4);
+ 
+@@ -1098,6 +1116,7 @@ protected:
+ 	MVKSmallVector<MVKSmallVector<MVKQueue*, kMVKQueueCountPerQueueFamily>, kMVKQueueFamilyCount> _queuesByQueueFamilyIndex;
+ 	MVKSmallVector<MVKResource*> _resources;
+ 	MVKSmallVector<MVKBuffer*> _gpuAddressableBuffers;
++	std::shared_ptr<const MVKGPUAddressableSnapshot> _gpuAddressableSnapshot;
+ 	MVKSmallVector<MVKPrivateDataSlot*> _privateDataSlots;
+ 	MVKSmallVector<bool> _privateDataSlotsAvailability;
+ 	MVKSmallVector<MVKSemaphoreImpl*> _awaitingSemaphores;
+diff --git a/MoltenVK/MoltenVK/GPUObjects/MVKDevice.mm b/MoltenVK/MoltenVK/GPUObjects/MVKDevice.mm
+index 75efff4..1910dab 100644
+--- a/MoltenVK/MoltenVK/GPUObjects/MVKDevice.mm
++++ b/MoltenVK/MoltenVK/GPUObjects/MVKDevice.mm
+@@ -4587,6 +4587,7 @@ MVKBuffer* MVKDevice::addBuffer(MVKBuffer* mvkBuff) {
+ 	_resources.push_back(mvkBuff);
+ 	if (mvkIsAnyFlagEnabled(mvkBuff->getUsage(), VK_BUFFER_USAGE_2_SHADER_DEVICE_ADDRESS_BIT)) {
+ 		_gpuAddressableBuffers.push_back(mvkBuff);
++		_gpuAddressableSnapshot.reset();
+ 	}
+ 	return mvkBuff;
+ }
+@@ -4598,6 +4599,7 @@ MVKBuffer* MVKDevice::removeBuffer(MVKBuffer* mvkBuff) {
+ 	mvkRemoveFirstOccurance(_resources, mvkBuff);
+ 	if (mvkIsAnyFlagEnabled(mvkBuff->getUsage(), VK_BUFFER_USAGE_2_SHADER_DEVICE_ADDRESS_BIT)) {
+ 		mvkRemoveFirstOccurance(_gpuAddressableBuffers, mvkBuff);
++		_gpuAddressableSnapshot.reset();
+ 	}
+ 	return mvkBuff;
+ }
+@@ -4609,6 +4611,37 @@ void MVKDevice::encodeGPUAddressableBuffers(MVKUseResourceHelper& resources, MVK
+ 	}
+ }
+ 
++bool MVKGPUAddressableSnapshot::contains(id<MTLResource> resource) const {
++	return std::binary_search(buffers.begin(), buffers.end(), resource);
++}
++
++MVKGPUAddressableSnapshot::~MVKGPUAddressableSnapshot() {
++	for (id<MTLResource> mtlBuff : buffers) { [mtlBuff release]; }
++}
++
++std::shared_ptr<const MVKGPUAddressableSnapshot> MVKDevice::getGPUAddressableSnapshot() {
++	lock_guard<mutex> lock(_rezLock);
++	if ( !_gpuAddressableSnapshot ) {
++		auto snapshot = std::make_shared<MVKGPUAddressableSnapshot>();
++		auto& buffers = snapshot->buffers;
++		buffers.reserve(_gpuAddressableBuffers.size());
++		for (auto& buff : _gpuAddressableBuffers) {
++			id<MTLResource> mtlBuff = buff->getMTLBuffer();
++			if (mtlBuff) { buffers.push_back(mtlBuff); }
++		}
++		std::sort(buffers.begin(), buffers.end());
++		buffers.erase(std::unique(buffers.begin(), buffers.end()), buffers.end());
++		for (id<MTLResource> mtlBuff : snapshot->buffers) { [mtlBuff retain]; }
++		_gpuAddressableSnapshot = std::move(snapshot);
++	}
++	return _gpuAddressableSnapshot;
++}
++
++void MVKDevice::markGPUAddressableBuffersDirty() {
++	lock_guard<mutex> lock(_rezLock);
++	_gpuAddressableSnapshot.reset();
++}
++
+ MVKImage* MVKDevice::addImage(MVKImage* mvkImg) {
+ 	if ( !mvkImg ) { return mvkImg; }
+ 
+diff --git a/MoltenVK/MoltenVK/GPUObjects/MVKDeviceMemory.mm b/MoltenVK/MoltenVK/GPUObjects/MVKDeviceMemory.mm
+index 01a8595..ad59f17 100644
+--- a/MoltenVK/MoltenVK/GPUObjects/MVKDeviceMemory.mm
++++ b/MoltenVK/MoltenVK/GPUObjects/MVKDeviceMemory.mm
+@@ -507,10 +507,15 @@ MVKDeviceMemory::~MVKDeviceMemory() {
+ 	// Unbind any resources that are using me.
+ 	// Manually null the binding parameter to prevent them from trying to remove themselves from the array.
+ 	// This will leave texture buffer pointers dangling, but according to Vulkan, those are not supposed to be used again anyways.
++	bool gpuAddressable = false;
+ 	os_unfair_lock_lock(&s_device_memory_destruction_lock);
+-	for (auto& buf : _buffers)             { buf->_deviceMemory = nullptr; }
++	for (auto& buf : _buffers) {
++		buf->_deviceMemory = nullptr;
++		gpuAddressable |= mvkIsAnyFlagEnabled(buf->getUsage(), VK_BUFFER_USAGE_2_SHADER_DEVICE_ADDRESS_BIT);
++	}
+ 	for (auto& img : _imageMemoryBindings) { img->_deviceMemory = nullptr; }
+ 	os_unfair_lock_unlock(&s_device_memory_destruction_lock);
++	if (gpuAddressable) { _device->markGPUAddressableBuffersDirty(); }
+ 
+ 	if (_externalMemoryHandleType & VK_EXTERNAL_MEMORY_HANDLE_TYPE_MTLTEXTURE_BIT_EXT) {
+ 		[_mtlTexture release];

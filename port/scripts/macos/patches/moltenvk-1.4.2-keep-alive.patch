@@ -1,0 +1,34 @@
+diff --git a/MoltenVK/MoltenVK/Commands/MVKCommandBuffer.mm b/MoltenVK/MoltenVK/Commands/MVKCommandBuffer.mm
+index 29e998a..2bd7021 100644
+--- a/MoltenVK/MoltenVK/Commands/MVKCommandBuffer.mm
++++ b/MoltenVK/MoltenVK/Commands/MVKCommandBuffer.mm
+@@ -1224,7 +1224,11 @@ void MVKCommandEncoder::setComputeBytes(id<MTLComputeCommandEncoder> mtlEncoder,
+ // Return the MTLBuffer allocation to the pool once the command buffer is done with it
+ const MVKMTLBufferAllocation* MVKCommandEncoder::getTempMTLBuffer(NSUInteger length, bool isPrivate, bool isDedicated) {
+     MVKMTLBufferAllocation* mtlBuffAlloc = getCommandEncodingPool()->acquireMTLBufferAllocation(length, isPrivate, isDedicated);
+-    [_mtlCmdBuffer addCompletedHandler: ^(id<MTLCommandBuffer> mcb) { mtlBuffAlloc->returnToPool(); }];
++    // iss_mac_port (KhronosGroup/MoltenVK#2936): the handler may run after the app has destroyed the
++    // command pool that owns the encoding pool, so keep the pool alive until then.
++    MVKCommandPool* cmdPool = _cmdBuffer->getCommandPool();
++    cmdPool->retain();
++    [_mtlCmdBuffer addCompletedHandler: ^(id<MTLCommandBuffer> mcb) { mtlBuffAlloc->returnToPool(); cmdPool->release(); }];
+     return mtlBuffAlloc;
+ }
+ 
+diff --git a/MoltenVK/MoltenVK/GPUObjects/MVKQueue.mm b/MoltenVK/MoltenVK/GPUObjects/MVKQueue.mm
+index 443565b..00b7044 100644
+--- a/MoltenVK/MoltenVK/GPUObjects/MVKQueue.mm
++++ b/MoltenVK/MoltenVK/GPUObjects/MVKQueue.mm
+@@ -513,7 +513,11 @@ VkResult MVKQueueCommandBufferSubmission::execute() {
+ // Returns the active MTLCommandBuffer, lazily retrieving it from the queue if needed.
+ id<MTLCommandBuffer> MVKQueueCommandBufferSubmission::getActiveMTLCommandBuffer() {
+ 	if ( !_activeMTLCommandBuffer ) {
+-		bool needsRetain = false;
++		// iss_mac_port (KhronosGroup/MoltenVK#2936): MVK_TLG_RETAIN_CMD_REFS=1 (default; 0 = stock):
++		// always retain references. Vulkan allows destroying resources once the host observes a later
++		// semaphore signal, which can precede MTLCommandBuffer completion.
++		static const bool tlgRetainRefs = [] { const char* e = getenv("MVK_TLG_RETAIN_CMD_REFS"); return !(e && *e == '0'); }();
++		bool needsRetain = tlgRetainRefs;
+ 		if (!_device->hasResidencySet() && (getEnabledDescriptorIndexingFeatures().descriptorBindingPartiallyBound || getMVKConfig().liveCheckAllResources)) {
+ 			// Partially bound descriptors will get bound by us even if they're not used at runtime by the shader.
+ 			// The application is free to destroy them even if they're not used at runtime even if we bound them.
