@@ -54,7 +54,9 @@ struct Program {
         vk::ShaderModule module;
         Shader::StageSpecialization spec;
     };
-    static constexpr size_t MaxPermutations = 8;
+    /// tlg: permutations stored inline (a Module is ~1.8 KB). Most programs have one or two; at 8
+    /// every Program was ~22 KB, ~10k of them from the shader cache (~230 MB). More spill to the heap.
+    static constexpr size_t MaxPermutations = 2;
     using ModuleList = boost::container::small_vector<Module, MaxPermutations>;
 
     Shader::Info info;
