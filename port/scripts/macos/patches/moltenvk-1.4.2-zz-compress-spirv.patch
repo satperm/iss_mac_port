@@ -1,0 +1,89 @@
+diff --git a/MoltenVK/MoltenVK/GPUObjects/MVKShaderModule.h b/MoltenVK/MoltenVK/GPUObjects/MVKShaderModule.h
+index c39db97..34a81eb 100644
+--- a/MoltenVK/MoltenVK/GPUObjects/MVKShaderModule.h
++++ b/MoltenVK/MoltenVK/GPUObjects/MVKShaderModule.h
+@@ -269,7 +269,8 @@ public:
+                mvk::SPIRVToMSLConversionResult& conversionResult);
+ 
+ 	/** Returns the original SPIR-V code that was specified when this object was created. */
+-	const std::vector<uint32_t>& getSPIRV() { return _spvConverter.getSPIRV(); }
++	// tlg: by value: with MVK_TLG_COMPRESS_SPIRV (default on) the module keeps its SPIR-V compressed.
++	std::vector<uint32_t> getSPIRV();
+ 
+     /** Sets the number of threads in a single compute kernel workgroup, per dimension. */
+     void setWorkgroupSize(uint32_t x, uint32_t y, uint32_t z);
+@@ -288,6 +289,8 @@ protected:
+ 
+ 	MVKShaderLibraryCache _shaderLibraryCache;
+ 	mvk::SPIRVToMSLConverter _spvConverter;
++	MVKCompressor<std::string> _spvCompressed;	// tlg: the SPIR-V bytes when _spvIsCompressed (MVKCompressor counts elements as bytes: string only)
++	bool _spvIsCompressed = false;
+ 	MVKShaderLibrary* _directMSLLibrary;
+ 	MVKShaderModuleKey _key;
+     std::mutex _accessLock;
+diff --git a/MoltenVK/MoltenVK/GPUObjects/MVKShaderModule.mm b/MoltenVK/MoltenVK/GPUObjects/MVKShaderModule.mm
+index 3951e54..a88d1ce 100644
+--- a/MoltenVK/MoltenVK/GPUObjects/MVKShaderModule.mm
++++ b/MoltenVK/MoltenVK/GPUObjects/MVKShaderModule.mm
+@@ -471,7 +471,15 @@ bool MVKShaderModule::convert(SPIRVToMSLConversionConfiguration* pShaderConfig,
+ 	bool shouldLogEstimatedGLSL = shouldLogCode && mvkCfg.shaderLogEstimatedGLSL;
+ 
+ 	uint64_t startTime = getPerformanceTimestamp();
+-	bool wasConverted = _spvConverter.convert(*pShaderConfig, conversionResult, shouldLogCode, shouldLogCode, shouldLogEstimatedGLSL);
++	bool wasConverted;
++	if (_spvIsCompressed) {
++		// tlg: a converter of its own: the module's SPIR-V stays compressed, and concurrent conversions don't share one.
++		SPIRVToMSLConverter spvConverter;
++		spvConverter.setSPIRV(getSPIRV());
++		wasConverted = spvConverter.convert(*pShaderConfig, conversionResult, shouldLogCode, shouldLogCode, shouldLogEstimatedGLSL);
++	} else {
++		wasConverted = _spvConverter.convert(*pShaderConfig, conversionResult, shouldLogCode, shouldLogCode, shouldLogEstimatedGLSL);
++	}
+ 	addPerformanceInterval(getPerformanceStats().shaderCompilation.spirvToMSL, startTime);
+ 
+ 	const char* dumpDir = getMVKConfig().shaderDumpDir;
+@@ -493,7 +501,8 @@ bool MVKShaderModule::convert(SPIRVToMSLConversionConfiguration* pShaderConfig,
+ 		snprintf(path, sizeof(path), "%s/shader%s-%016zx.spv", dumpDir, type, _key.codeHash);
+ 		FILE* file = fopen(path, "wb");
+ 		if (file) {
+-			fwrite(_spvConverter.getSPIRV().data(), sizeof(uint32_t), _spvConverter.getSPIRV().size(), file);
++			const std::vector<uint32_t> spv = getSPIRV();
++			fwrite(spv.data(), sizeof(uint32_t), spv.size(), file);
+ 			fclose(file);
+ 		}
+ 		snprintf(path, sizeof(path), "%s/shader%s-%016zx.metal", dumpDir, type, _key.codeHash);
+@@ -553,7 +562,17 @@ MVKShaderModule::MVKShaderModule(MVKDevice* device,
+ 			codeHash = mvkHash(pCreateInfo->pCode, spvCount);
+ 			addPerformanceInterval(getPerformanceStats().shaderCompilation.hashShaderCode, startTime);
+ 
+-			_spvConverter.setSPIRV(pCreateInfo->pCode, spvCount);
++			// tlg: MVK_TLG_COMPRESS_SPIRV=1 (default; 0 = stock): keep the SPIR-V LZ4-compressed. It is only read
++			// to convert a new shader variant and to reflect interfaces when a pipeline is created, while every
++			// module created from the port's shader cache held a plain copy (~550 MB for 14.5k modules).
++			static const bool tlgCompressSPIRV = [] { const char* e = getenv("MVK_TLG_COMPRESS_SPIRV"); return !(e && *e == '0'); }();
++			if (tlgCompressSPIRV) {
++				_spvCompressed.compress(std::string((const char*)pCreateInfo->pCode, spvCount * sizeof(uint32_t)),
++										MVK_CONFIG_COMPRESSION_ALGORITHM_LZ4);
++				_spvIsCompressed = true;
++			} else {
++				_spvConverter.setSPIRV(pCreateInfo->pCode, spvCount);
++			}
+ 
+ 			break;
+ 		}
+@@ -595,6 +614,15 @@ MVKShaderModule::MVKShaderModule(MVKDevice* device,
+ 	_key = MVKShaderModuleKey(codeSize, codeHash);
+ }
+ 
++std::vector<uint32_t> MVKShaderModule::getSPIRV() {
++	if ( !_spvIsCompressed ) { return _spvConverter.getSPIRV(); }
++	std::string bytes;
++	_spvCompressed.decompress(bytes);
++	std::vector<uint32_t> spv(bytes.size() / sizeof(uint32_t));
++	memcpy(spv.data(), bytes.data(), spv.size() * sizeof(uint32_t));
++	return spv;
++}
++
+ MVKShaderModule::~MVKShaderModule() {
+ 	if (_directMSLLibrary) { _directMSLLibrary->destroy(); }
+ }
