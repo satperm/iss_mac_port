@@ -12,7 +12,8 @@
  *               (stopping) or 8 (finished); the decoder thread then ends as at the last frame
  *   movie+0x38  state (2 playing, 3 waiting for data, 4 paused, 5/6 stopping, 8 finished)
  *   movie+0x40  name (a counted string: the characters from +2), movie+0x54 folder (3 = cutscene)
- * The title menu's background loop (v_vor_opening_no_text) is a cutscene too: never stopped. */
+ * The title menu's background loop (v_vor_opening_no_text) and the upgrade menu's power previews
+ * (v_preview_powerk_*) are in the same folder: never stopped, no notice. */
 #include "runtime.h"
 #include <stdint.h>
 #include <stdio.h>
@@ -72,7 +73,7 @@ int runtime_cutscene_find(int stop_them, char *first_name, size_t size) {
             if (rd32(m + FOLDER) != FOLDER_CUTSCENE || rd32(m + STATE) != (uint32_t)state) continue;
             char name[96];
             movie_name(m, name, sizeof(name));
-            if (strstr(name, "opening_no_text") && !menu_too()) continue;
+            if ((strstr(name, "opening_no_text") || strstr(name, "_preview_")) && !menu_too()) continue;
             if (!n && first_name && size) snprintf(first_name, size, "%s", name);
             found[n++] = m;
         }
