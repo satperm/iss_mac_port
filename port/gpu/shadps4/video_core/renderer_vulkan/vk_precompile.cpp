@@ -538,6 +538,40 @@ void PipelineCache::ReleasePrecompiledModules() {
                 released);
 }
 
+void PipelineCache::ReloadMainCacheLazily() {
+    // tlg: a merge copies each shader library of the build threads' caches with its compiled
+    // Metal library (MVKShaderLibraryCache::merge retains it): after a full compilation the main
+    // cache held ~12k of them, +570 MB malloc for the whole session (heap, 2026-12-08). A cache
+    // created from data keeps only the MSL with MVK_TLG_LAZY_CACHE_LIBS=1 and compiles a library
+    // when a pipeline first needs it, as at every later start. TLG_PRECOMPILE_RELOAD_CACHE=0: off.
+    const char* env = std::getenv("TLG_PRECOMPILE_RELOAD_CACHE");
+    const char* lazy = std::getenv("MVK_TLG_LAZY_CACHE_LIBS");
+    if ((env && *env == '0') || !(lazy && *lazy == '1')) {
+        return;
+    }
+    const auto started = std::chrono::steady_clock::now();
+    const auto device = instance.GetDevice();
+    auto [result, blob] = device.getPipelineCacheData(*pipeline_cache);
+    if (result != vk::Result::eSuccess || blob.empty()) {
+        std::printf("Precompile: cannot read the pipeline cache back (%s), kept\n",
+                    vk::to_string(result).c_str());
+        return;
+    }
+    auto [cache_result, cache] = device.createPipelineCacheUnique(
+        {.initialDataSize = blob.size(), .pInitialData = blob.data()});
+    if (cache_result != vk::Result::eSuccess) {
+        std::printf("Precompile: cannot reload the pipeline cache (%s), kept\n",
+                    vk::to_string(cache_result).c_str());
+        return;
+    }
+    pipeline_cache = std::move(cache);
+    std::printf("Precompile: pipeline cache reloaded from its %.1f MB of data in %.0f ms "
+                "(compiled Metal libraries released)\n",
+                blob.size() / 1048576.0,
+                std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started)
+                    .count());
+}
+
 /// tlg: the driver's cache is known warm this session: the startup probe found it within 4x of
 /// the baseline, or a full compilation just ran. Pipelines met in game then wait at the bind
 /// (vk_graphics_pipeline.cpp, deferred bind); otherwise their draws are skipped as before, since a
@@ -913,6 +947,8 @@ Precompile::Result PipelineCache::Precompile(
                 vk::Result::eSuccess) {
                 std::printf("Precompile: merging the build threads' pipeline caches failed\n");
             }
+            caches.clear();
+            ReloadMainCacheLazily();
         }
     }
     if (progress) {
