@@ -626,16 +626,25 @@ static void *profiler(void *argument) {
                         }
                     }
                 }
-                /* TLG_THREAD_PROFILE_HOST=1 (diagnostic): also the two host frames above the leaf. */
+                /* TLG_THREAD_PROFILE_HOST=1 (diagnostic): also the two host frames above the leaf;
+                 * =<n> (2..6): n frames, to tell a spin from the timing calls in it. */
                 static int host_frames = -1;
-                if (host_frames < 0) { const char *e = getenv("TLG_THREAD_PROFILE_HOST"); host_frames = e && *e == '1'; }
-                char h1[100] = "", h2[100] = "";
-                if (host_frames && !(image_base && c->rip - image_base < image_bytes)) {
-                    if (c->frames > 0) describe_address(h1, sizeof(h1), c->chain[0]);
-                    if (c->frames > 1) describe_address(h2, sizeof(h2), c->chain[1]);
+                if (host_frames < 0) {
+                    const char *e = getenv("TLG_THREAD_PROFILE_HOST");
+                    host_frames = e && *e ? atoi(e) : 0;
+                    if (host_frames == 1) host_frames = 2;
+                    if (host_frames > 6) host_frames = 6;
+                    if (host_frames < 0) host_frames = 0;
                 }
-                snprintf(where, sizeof(where), "%s%s%s%s%s%s%s", at, h1[0] ? " < " : "", h1, h2[0] ? " < " : "", h2,
-                         via[0] ? " < " : "", via);
+                size_t used = (size_t)snprintf(where, sizeof(where), "%s", at);
+                if (host_frames && !(image_base && c->rip - image_base < image_bytes)) {
+                    for (int f = 0; f < host_frames && f < (int)c->frames && used < sizeof(where); ++f) {
+                        char h[100];
+                        describe_address(h, sizeof(h), c->chain[f]);
+                        used += (size_t)snprintf(where + used, sizeof(where) - used, " < %s", h);
+                    }
+                }
+                if (via[0] && used < sizeof(where)) snprintf(where + used, sizeof(where) - used, " < %s", via);
             }
             profile_count(thread, where);
         }
