@@ -4823,6 +4823,7 @@ void Rasterizer::BindBuffers(const Shader::Info& stage, const PreparedStage* pre
                     NoteHugeBind(vsharp.base_address, size);
                 }
                 VideoCore::written_binding_source = {"shader", stage.pgm_hash};
+                VideoCore::obtain_unbounded = !desc.is_written && size >= HugeBindSize;
                 const auto [buffer, offset] = buffer_cache.ObtainBuffer(
                     vsharp.base_address, size, desc.is_written, desc.is_formatted);
                 const u64 offset_aligned = Common::AlignDown(offset, alignment);
