@@ -192,6 +192,14 @@ int main(int argc, char **argv) {
                "    memcpy(p, &m, 8); memcpy((uint8_t *)p + 8, &se, 2); }\n");
     fprintf(h, "extern uint64_t g_ib; /* guest image base */\nvoid rt_dispatch(Ctx *c, uint64_t target);\nuint64_t rt_rdtsc(void);\nvoid rt_trap(Ctx *c, uint64_t at);\nvoid rt_cpuid(Ctx *c);\n");
     fputs(simd_prelude, h);
+    /* The runtime runs lifted code with FPCR.AH = 1 (rt_arm64.c native_guest_call): arm64 then makes
+     * NaNs as x86 SSE does (invalid operation -> 0xffc00000, first operand's NaN quieted, a signalling
+     * NaN no longer ahead of a quiet one), so + - * / need no NaN fix-up per operation (Seattle main
+     * thread -12 points CPU). LIFT_NAN_FIXUP=1: the software fix-ups as before (also correct with AH). */
+    if (!(getenv("LIFT_NAN_FIXUP") && *getenv("LIFT_NAN_FIXUP") == '1'))
+        fputs("#undef XOP\n#define XOP(a, b, op) ({ uint32_t _a = (a), _b = (b); U(F(_a) op F(_b)); })\n"
+              "#undef XOPV4\n#define XOPV4(r, a, b, op) do { XF4 _va, _vb, _vr; memcpy(&_va, (a), 16); memcpy(&_vb, (b), 16); _vr = _va op _vb; memcpy((r), &_vr, 16); } while (0)\n"
+              "#undef XOPD\n#define XOPD(a, b, op) ({ uint64_t _a = (a), _b = (b); UD(FD(_a) op FD(_b)); })\n", h);
     for (size_t i = 0; i < nlifted; ++i) fprintf(h, "void L_%llx(Ctx *c);\n", (unsigned long long)lifted[i]);
     hook_for(0); for (int i = 0; i < nhooks; ++i) fprintf(h, "%s %s(Ctx *c);\n", hook_target[i] ? "int" : "void", hook_name[i]);
     fclose(h);
