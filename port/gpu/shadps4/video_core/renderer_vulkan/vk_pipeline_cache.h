@@ -203,6 +203,9 @@ public:
     double ProbeSample(const std::filesystem::path& jobs);
     /// tlg: frees the shader modules a precompilation loaded (the game loads them again).
     void ReleasePrecompiledModules();
+    /// tlg: replaces the main pipeline cache with one created from its own data, which frees the
+    /// Metal libraries a merge copied into it (MoltenVK keeps them until the cache goes).
+    void ReloadMainCacheLazily();
 
     using Result = std::tuple<const Shader::Info*, vk::ShaderModule,
                               std::optional<Shader::Gcn::FetchShaderData>, u64>;
