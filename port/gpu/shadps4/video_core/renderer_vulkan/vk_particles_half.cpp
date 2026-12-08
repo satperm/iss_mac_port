@@ -217,6 +217,15 @@ vk::Pipeline ParticlesHalf::CompositePipeline(vk::Format format) {
     return result;
 }
 
+// tlg: TLG_PARTICLES_DIV=N (2..4, default 2): the particle image at 1/N of the target's size.
+static u32 Divisor() {
+    static const u32 d = [] {
+        const char* env = std::getenv("TLG_PARTICLES_DIV");
+        return env ? std::clamp<u32>(u32(std::atoi(env)), 2, 4) : 2u;
+    }();
+    return d;
+}
+
 bool ParticlesHalf::Redirect(RenderState& state, std::array<float, 2>& target_scale,
                              vk::Format format) {
     const auto& color = state.color_attachments[0];
@@ -239,7 +248,8 @@ bool ParticlesHalf::Redirect(RenderState& state, std::array<float, 2>& target_sc
     }
     if (!active) {
         scheduler.EndRendering();
-        const u32 w = (state.width + 1) / 2, h = (state.height + 1) / 2;
+        const u32 d = Divisor();
+        const u32 w = (state.width + d - 1) / d, h = (state.height + d - 1) / d;
         current = nullptr;
         // tlg: TLG_PARTICLES_HALF_PAIR=1: two images per size, used in turn, so a run never clears the image the
         // previous run's composite may still read (two frames in flight).
@@ -323,7 +333,7 @@ bool ParticlesHalf::Redirect(RenderState& state, std::array<float, 2>& target_sc
     out.is_clear = 0;
     state.width = u16(current->width);
     state.height = u16(current->height);
-    target_scale = {0.5f, 0.5f};
+    target_scale = {1.0f / float(Divisor()), 1.0f / float(Divisor())};
     return true;
 }
 
