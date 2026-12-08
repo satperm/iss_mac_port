@@ -829,14 +829,32 @@ void NoteWrittenBinding(VAddr addr, u32 size) {
 }
 } // namespace
 
+namespace {
+/// tlg: TLG_UNBOUNDED_READBACK_WAIT=1 restores the wait. A huge read-only bind (256 MB or more:
+/// 2.5 GB from 0x8871258500 in Seattle, every frame) covered a render target the
+/// game reads back and waited for the GPU each frame: Seattle 99 -> 106-115 FPS without the
+/// readback. The bytes it may read there are then up to a frame old, as with stale readbacks.
+bool WaitReadbacksFor(bool is_written) {
+    static const bool wait_unbounded = [] {
+        const char* e = std::getenv("TLG_UNBOUNDED_READBACK_WAIT");
+        return e && *e == '1';
+    }();
+    const bool unbounded = std::exchange(obtain_unbounded, false);
+    return is_written || !unbounded || wait_unbounded;
+}
+} // namespace
+
 std::pair<const Buffer*, u64> BufferCache::ObtainBuffer(VAddr device_addr, u32 size,
                                                         bool is_written, bool is_texel_buffer) {
+    const bool wait_readbacks = WaitReadbacksFor(is_written);
     if (Unified::Enabled()) [[unlikely]] {
         if (unified_end == 0 && !unified_failed) {
             EnableUnified();
         }
         if (IsUnified(device_addr, size)) {
-            texture_cache.ResolveReadbacks(device_addr, size, true, ReadbackSource::BufferObtain);
+            if (wait_readbacks) {
+                texture_cache.ResolveReadbacks(device_addr, size, true, ReadbackSource::BufferObtain);
+            }
             return ObtainUnified(device_addr, size, is_written);
         }
     }
@@ -844,7 +862,9 @@ std::pair<const Buffer*, u64> BufferCache::ObtainBuffer(VAddr device_addr, u32 s
         NoteGpuWriteForEager(device_addr, size);
         NoteWrittenBinding(device_addr, size);
     }
-    texture_cache.ResolveReadbacks(device_addr, size, true, ReadbackSource::BufferObtain);
+    if (wait_readbacks) {
+        texture_cache.ResolveReadbacks(device_addr, size, true, ReadbackSource::BufferObtain);
+    }
     const bool stats = BufferStatsEnabled();
     if (stats) {
         PrintBufferStats();

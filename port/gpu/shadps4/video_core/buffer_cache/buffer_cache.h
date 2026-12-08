@@ -48,6 +48,9 @@ struct WrittenBindingSource {
     u64 hash = 0;
 };
 inline thread_local WrittenBindingSource written_binding_source;
+/// tlg: set by the rasterizer for the next ObtainBuffer: a huge read-only range (a V# without a
+/// real size, clamped to the mapping): it does not wait for image readbacks in its range.
+inline thread_local bool obtain_unbounded = false;
 
 class TextureCache;
 class MemoryTracker;
