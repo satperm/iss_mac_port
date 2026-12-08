@@ -119,6 +119,7 @@ void rt_dispatch(Ctx *c, uint64_t t) {
     t_hle_caller = outer_caller;
     c->rsp += 8; /* the host function's ret */
 }
+static int rt_fpcr_ah(void);
 /* A host (runtime) call into guest code: on this thread's context, a sentinel return address. */
 uint64_t native_guest_call(uint64_t target, uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
     Ctx *c = native_ctx();
@@ -127,7 +128,12 @@ uint64_t native_guest_call(uint64_t target, uint64_t a0, uint64_t a1, uint64_t a
     *(uint64_t *)(uintptr_t)c->rsp = 0x00dead00beef0000ull;
     c->rdi = a0; c->rsi = a1; c->rdx = a2; c->rcx = a3; c->r8 = a4; c->r9 = a5;
     ++n_guest;
+    /* FPCR.AH (rt_fpcr_ah) while guest code runs; MXCSR changes keep it. A host thread that calls into
+     * the guest gets its own FPCR mode back when the outermost call returns (AH and FIZ cleared). */
+    int set_ah = 0;
+    if (rt_fpcr_ah()) { uint64_t f; __asm__ volatile("mrs %0, fpcr" : "=r"(f)); if (!(f & 2)) { __asm__ volatile("msr fpcr, %0" : : "r"(f | 2)); set_ah = 1; } }
     rt_dispatch(c, target);
+    if (set_ah) { uint64_t f; __asm__ volatile("mrs %0, fpcr" : "=r"(f)); __asm__ volatile("msr fpcr, %0" : : "r"(f & ~3ull)); }
     const uint64_t r = c->rax;
     const uint64_t fs = c->fs_base;
     memcpy(c, &saved, sizeof(saved));
@@ -141,6 +147,14 @@ uint64_t native_guest_call(uint64_t target, uint64_t a0, uint64_t a1, uint64_t a
  * the lifter ignored LDMXCSR before 2026-12-06 (water ripples ran wild in the native build only).
  * TLG_NATIVE_MXCSR=0: the old behaviour (MXCSR kept, FPCR untouched). */
 __thread uint32_t rt_mxcsr = 0x1f80u;
+/* FPCR.AH (FEAT_AFP, every M-series chip with macOS 14+): x86 NaN rules in hardware (invalid operation
+ * -> 0xffc00000, the first operand's NaN quieted), which the lifted + - * / rely on (liftall.c).
+ * TLG_NATIVE_FPCR_AH=0 leaves AH off (only right with a kit lifted with LIFT_NAN_FIXUP=1). */
+static int rt_fpcr_ah(void) {
+    static int on = -1;
+    if (__builtin_expect(on < 0, 0)) { const char *e = getenv("TLG_NATIVE_FPCR_AH"); on = !(e && e[0] == '0'); }
+    return on;
+}
 void rt_ldmxcsr(uint32_t v) {
     static int on = -1;
     if (on < 0) { const char *e = getenv("TLG_NATIVE_MXCSR"); on = !(e && e[0] == '0'); }
@@ -148,8 +162,11 @@ void rt_ldmxcsr(uint32_t v) {
     if (!on) return;
     static const uint64_t rmode[4] = {0, 2, 1, 3};
     uint64_t f; __asm__ volatile("mrs %0, fpcr" : "=r"(f));
-    f &= ~((1ull << 24) | (3ull << 22));
-    if (v & 0x8040u) f |= 1ull << 24;
+    f &= ~((1ull << 24) | (3ull << 22) | 1ull);
+    /* With FPCR.AH (rt_fpcr_ah) FZ flushes results only, after rounding, as x86's FTZ, and FIZ
+     * (bit 0) flushes inputs as DAZ; without it FZ does both. */
+    if (rt_fpcr_ah()) { f |= 2; if (v & 0x8000u) f |= 1ull << 24; if (v & 0x40u) f |= 1; }
+    else if (v & 0x8040u) f |= 1ull << 24;
     f |= rmode[(v >> 13) & 3] << 22;
     __asm__ volatile("msr fpcr, %0" : : "r"(f));
 }
