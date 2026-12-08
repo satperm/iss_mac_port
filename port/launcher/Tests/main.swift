@@ -125,6 +125,26 @@ do {
     try? FileManager.default.removeItem(at: url.deletingLastPathComponent())
 }
 
+// Fire and smoke resolution: half by default, quarter adds the divisor, full turns the half-size pass off.
+do {
+    var settings = LaunchSettings()
+    check(settings.particleResolution == .half && settings.text.contains("TLG_PARTICLES_HALF='1'")
+          && !settings.text.contains("TLG_PARTICLES_DIV"), "particles half by default")
+    check(settings.preset == .standard, "half matches the default preset")
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent("launcher-particles-\(getpid())/launch.conf")
+    try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+    for resolution in ParticleResolution.allCases {
+        settings.particleResolution = resolution
+        try? settings.write(to: url)
+        check(LaunchSettings(contentsOf: url).particleResolution == resolution, "particles \(resolution) read back")
+    }
+    settings.particleResolution = .quarter
+    check(settings.text.contains("TLG_PARTICLES_DIV='4'") && settings.preset == nil, "quarter: divisor 4, custom preset")
+    settings.particleResolution = .full
+    check(settings.text.contains("TLG_PARTICLES_HALF='0'") && !settings.text.contains("TLG_PARTICLES_DIV"), "full: half pass off")
+    try? FileManager.default.removeItem(at: url.deletingLastPathComponent())
+}
+
 // The Swift defaults equal the key_map table in src/runtime_pad.c.
 do {
     let path = "src/runtime_pad.c"

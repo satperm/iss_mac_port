@@ -81,6 +81,21 @@ enum ShadowDetail: String, CaseIterable, Identifiable {
     }
 }
 
+/// How large fire and smoke are drawn (TLG_PARTICLES_HALF, TLG_PARTICLES_DIV): full resolution, half, or a
+/// quarter of each side. Quarter measured +4% in the burning village at 4K (M3 Max, 37.5 -> 39.0 FPS), softer
+/// flames; truck +0.7%.
+enum ParticleResolution: String, CaseIterable, Identifiable {
+    case full, half, quarter
+    var id: String { rawValue }
+    var label: String {
+        switch self {
+        case .full: "Full"
+        case .half: "Half"
+        case .quarter: "Quarter"
+        }
+    }
+}
+
 /// One frame counter at a time: the game's own FPS counter (TLG_SHOW_FPS) or Apple's Metal
 /// Performance HUD (MTL_HUD_ENABLED).
 enum FrameCounter: String, CaseIterable, Identifiable {
@@ -175,7 +190,7 @@ enum PerformancePreset: String, CaseIterable, Identifiable {
     var particles: ParticleMode { .auto }
     /// Fire and smoke at half resolution on every preset (2026-12-02, owner looked at it: village 1080p
     /// 77.2 -> 83.1 FPS, 4K: Lower 32.1 -> 36.4; truck, bridge, Seattle unchanged).
-    var particlesHalf: Bool { true }
+    var particleResolution: ParticleResolution { .half }
     var shadowDetail: ShadowDetail { .full }
 }
 
@@ -200,8 +215,8 @@ struct LaunchSettings: Equatable {
     var holdFrameRate = HoldFrameRate.off
     var shadowDetail = ShadowDetail.full
     var particles = ParticleMode.auto
-    /// TLG_PARTICLES_HALF: fire and smoke drawn at half resolution (GPU-bound Macs).
-    var particlesHalf = true
+    /// TLG_PARTICLES_HALF / TLG_PARTICLES_DIV: fire and smoke drawn at a lower resolution (GPU-bound Macs).
+    var particleResolution = ParticleResolution.half
     var textLanguage = "1"
     var voiceLanguage = ""
     var gpuProcess = true
@@ -226,7 +241,7 @@ struct LaunchSettings: Equatable {
         get {
             PerformancePreset.allCases.first {
                 $0.quality == quality && $0.fpsCap == fpsCap && $0.renderScale == renderScale && $0.particles == particles
-                    && $0.shadowDetail == shadowDetail && $0.particlesHalf == particlesHalf
+                    && $0.shadowDetail == shadowDetail && $0.particleResolution == particleResolution
             }
         }
         set {
@@ -236,7 +251,7 @@ struct LaunchSettings: Equatable {
             renderScale = p.renderScale
             particles = p.particles
             shadowDetail = p.shadowDetail
-            particlesHalf = p.particlesHalf
+            particleResolution = p.particleResolution
         }
     }
 
@@ -268,7 +283,7 @@ struct LaunchSettings: Equatable {
         textLanguage = value("TLG_LANGUAGE").flatMap { code in GameLanguage.text.contains { $0.code == code } ? code : nil } ?? "1"
         voiceLanguage = value("TLG_AUDIO_LANGUAGE") ?? ""
         particles = value("TLG_PARTICLES").flatMap(ParticleMode.init(rawValue:)) ?? .auto
-        particlesHalf = flag("TLG_PARTICLES_HALF", true)
+        particleResolution = !flag("TLG_PARTICLES_HALF", true) ? .full : value("TLG_PARTICLES_DIV") == "4" ? .quarter : .half
         gpuProcess = flag("TLG_GPU_PROCESS", true)
         keys = KeyMap(string: value(KeyMap.variable))
     }
@@ -297,7 +312,8 @@ struct LaunchSettings: Equatable {
         set("TLG_QUALITY_TARGET_FPS", holdFrameRate == .off ? nil : holdFrameRate.rawValue)
         set("TLG_SHADOW_CASCADES", shadowDetail == .full ? nil : shadowDetail.rawValue)
         set("TLG_PARTICLES", particles == .auto ? nil : particles.rawValue)
-        set("TLG_PARTICLES_HALF", particlesHalf ? "1" : "0")
+        set("TLG_PARTICLES_HALF", particleResolution == .full ? "0" : "1")
+        set("TLG_PARTICLES_DIV", particleResolution == .quarter ? "4" : nil)
         set("TLG_LANGUAGE", textLanguage)
         set("TLG_AUDIO_LANGUAGE", voiceLanguage.isEmpty ? nil : voiceLanguage)
         set("TLG_GPU_PROCESS", gpuProcess ? nil : "0")
