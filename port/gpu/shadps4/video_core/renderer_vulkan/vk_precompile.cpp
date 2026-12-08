@@ -564,7 +564,11 @@ void PipelineCache::ReloadMainCacheLazily() {
                     vk::to_string(cache_result).c_str());
         return;
     }
-    pipeline_cache = std::move(cache);
+    {
+        // The old cache is destroyed when cache leaves this scope, after the lock is released.
+        std::scoped_lock swap_lock{pipeline_cache_swap_mutex};
+        std::swap(pipeline_cache, cache);
+    }
     std::printf("Precompile: pipeline cache reloaded from its %.1f MB of data in %.0f ms "
                 "(compiled Metal libraries released)\n",
                 blob.size() / 1048576.0,

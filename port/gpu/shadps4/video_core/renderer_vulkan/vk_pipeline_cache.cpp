@@ -481,12 +481,15 @@ bool PipelineCache::SaveDriverCacheUnchecked() {
     if (scratch_result != vk::Result::eSuccess) {
         return false;
     }
-    std::vector<vk::PipelineCache> sources{*pipeline_cache};
-    for (const auto& cache : worker_pipeline_caches) {
-        sources.push_back(*cache);
-    }
-    if (device.mergePipelineCaches(*scratch, sources) != vk::Result::eSuccess) {
-        return false;
+    {
+        std::scoped_lock swap_lock{pipeline_cache_swap_mutex};
+        std::vector<vk::PipelineCache> sources{*pipeline_cache};
+        for (const auto& cache : worker_pipeline_caches) {
+            sources.push_back(*cache);
+        }
+        if (device.mergePipelineCaches(*scratch, sources) != vk::Result::eSuccess) {
+            return false;
+        }
     }
     auto [result, blob] = device.getPipelineCacheData(*scratch);
     if (result != vk::Result::eSuccess || blob.size() < sizeof(VkPipelineCacheHeaderVersionOne)) {
