@@ -6,7 +6,8 @@
 //   cpu_game cpu_gpu cpu.<thread>                % of one core: both processes, then the busiest threads
 //   draws passes dispatches (per frame) new_pipes (in the window)
 //   faults protects (per s) copy_mb (MB/s uploaded to the GPU) unbounded unbounded_mb (size-less V#)
-//   fp_probe_mb fp_host_mb swap_mb pressure (0 normal, 1 warn, 2 critical) therm (0-3)
+//   fp_probe_mb fp_host_mb tex_mb tex_n vk_mb malloc_mb swap_mb pressure (0 normal, 1 warn, 2 critical)
+//   therm (0-3)
 #include "tlg_perf_line.h"
 
 #include <algorithm>
@@ -28,6 +29,7 @@
 #include <dlfcn.h>
 #include <mach-o/dyld.h>
 #include <libproc.h>
+#include <malloc/malloc.h>
 #include <notify.h>
 #include <sys/proc_info.h>
 #include <sys/resource.h>
@@ -246,6 +248,16 @@ void OnFlip() {
 #ifdef __APPLE__
     add(" fp_probe_mb=%llu fp_host_mb=%llu", static_cast<unsigned long long>(FootprintMb(getppid())),
         static_cast<unsigned long long>(FootprintMb(getpid())));
+    // What the footprint is made of: the texture cache's images, Vulkan heap usage, malloc in use.
+    {
+        malloc_statistics_t ms{};
+        malloc_zone_statistics(nullptr, &ms);
+        add(" tex_mb=%llu tex_n=%llu vk_mb=%llu malloc_mb=%llu",
+            static_cast<unsigned long long>(TlgStats::texture_bytes.load(std::memory_order_relaxed) >> 20),
+            static_cast<unsigned long long>(TlgStats::texture_images.load(std::memory_order_relaxed)),
+            static_cast<unsigned long long>(TlgStats::vk_heap_bytes.load(std::memory_order_relaxed) >> 20),
+            static_cast<unsigned long long>(ms.size_in_use >> 20));
+    }
     xsw_usage swap{};
     size_t size = sizeof(swap);
     if (sysctlbyname("vm.swapusage", &swap, &size, nullptr, 0) == 0) {
