@@ -219,6 +219,18 @@ bool SplitCv() {
     }();
     return on;
 }
+
+/// tlg: the scanner counts the draws and allocates their slots in the pass it makes anyway,
+/// instead of a second walk over every packet on the game's submit thread (~4% of the game's
+/// main thread in Seattle). Until a submission is scanned, NextDraw() hands out nothing but
+/// still advances, so the ordinals stay aligned. TLG_PREP_COUNT_ON_SCAN=0: count in Build().
+bool CountOnScan() {
+    static const bool on = [] {
+        const char* v = std::getenv("TLG_PREP_COUNT_ON_SCAN");
+        return !(v && *v == '0');
+    }();
+    return on;
+}
 } // namespace
 
 DrawPreparation::~DrawPreparation() {
@@ -241,10 +253,12 @@ std::shared_ptr<DrawPreparation::Submission> DrawPreparation::Build(
     }
     auto submission = std::make_shared<Submission>();
     submission->commands.assign(commands.begin(), commands.end());
-    ForEachPacket(submission->commands, [&](const AmdGpu::PM4Header* header) {
-        submission->num_draws += IsDirectDraw(header->type3.opcode);
-    });
-    submission->draws = std::make_unique<PreparedDraw[]>(submission->num_draws);
+    if (!CountOnScan()) {
+        ForEachPacket(submission->commands, [&](const AmdGpu::PM4Header* header) {
+            submission->num_draws += IsDirectDraw(header->type3.opcode);
+        });
+        submission->draws = std::make_unique<PreparedDraw[]>(submission->num_draws);
+    }
     return submission;
 }
 
@@ -341,7 +355,14 @@ void DrawPreparation::EndSubmission() {
 }
 
 const PreparedDraw* DrawPreparation::NextDraw() {
-    if (!current || current_draw >= current->num_draws) {
+    if (!current) {
+        return nullptr;
+    }
+    if (CountOnScan() && !current->scanned.load(std::memory_order_acquire)) {
+        ++current_draw; // not counted yet: keep the ordinal for when it is
+        return nullptr;
+    }
+    if (current_draw >= current->num_draws) {
         return nullptr;
     }
     const PreparedDraw* draw = &current->draws[current_draw++];
@@ -375,6 +396,7 @@ void DrawPreparation::ScannerLoop(std::stop_token stop) {
     Common::SetCurrentThreadName("tlg:DrawScan");
     TlgThreads::MakeBackground();
     const bool split = SplitCv();
+    const bool count_on_scan = CountOnScan();
     const auto sleep = [&] {
         std::unique_lock sl{scan_mutex};
         scan_cv.wait(sl, stop, [&] {
@@ -439,9 +461,20 @@ void DrawPreparation::ScannerLoop(std::stop_token stop) {
         }
         submission->start_checksum = checksum;
         dirty.Clear();
-        ForEachPacket(submission->commands, [&](const AmdGpu::PM4Header* header) {
-            AmdGpu::Liverpool::ApplyGraphicsRegisterPacket(*regs, header, checksum, &dirty);
-        });
+        if (count_on_scan) {
+            u32 num_draws = 0;
+            ForEachPacket(submission->commands, [&](const AmdGpu::PM4Header* header) {
+                AmdGpu::Liverpool::ApplyGraphicsRegisterPacket(*regs, header, checksum, &dirty);
+                num_draws += IsDirectDraw(header->type3.opcode);
+            });
+            // Published by the release store of `scanned` below.
+            submission->draws = std::make_unique<PreparedDraw[]>(num_draws);
+            submission->num_draws = num_draws;
+        } else {
+            ForEachPacket(submission->commands, [&](const AmdGpu::PM4Header* header) {
+                AmdGpu::Liverpool::ApplyGraphicsRegisterPacket(*regs, header, checksum, &dirty);
+            });
+        }
         submission->delta.Capture(*regs, dirty);
         submission->end_checksum = checksum;
         {
