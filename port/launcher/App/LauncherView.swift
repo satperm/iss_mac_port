@@ -421,9 +421,13 @@ struct LauncherView: View {
                         label("Smoke and sparks", "Auto is the fastest.")
                     }
                     .help("Smoke, sparks, neon and rain are simulated on the GPU. Auto: shared memory (the default, fastest). Off: no GPU particles, but slower on most Macs and it crashed on macOS 26. All particles: exactly as on the PS4, much slower.")
-                    Toggle(isOn: $model.settings.particlesHalf) {
-                        label("Fire and smoke at half resolution", "Up to 13% more FPS in fire scenes.")
+                    Picker(selection: $model.settings.particleResolution) {
+                        ForEach(ParticleResolution.allCases) { Text($0.label).tag($0) }
+                    } label: {
+                        label("Fire and smoke resolution", "Half: up to 13% more FPS in fire scenes.")
                     }
+                    .pickerStyle(.segmented)
+                    .help("Fire and smoke are drawn at a lower resolution and blended over the picture. Half looks the same in play. Quarter adds about 4% in fire scenes at 4K, with softer flames.")
                 } header: { title("GPU particles", "flame") }
                 Section {
                     Toggle(isOn: $model.settings.gpuProcess) {
