@@ -617,6 +617,15 @@ static void *profiler(void *argument) {
                 if (group < 0) { const char *e = getenv("TLG_THREAD_PROFILE_GROUP"); group = e && *e ? atoi(e) : 0; }
                 if (group > 0 && image_base && pc - image_base < image_bytes)
                     pc = image_base + (((pc - image_base) >> group) << group);
+                /* TLG_THREAD_PROFILE_FUNC=1: host addresses (the native build's lifted game code in
+                 * liblifted.dylib) counted at the start of their function, so a hot lifted routine's
+                 * samples add up instead of spreading over its instructions. */
+                static int by_func = -1;
+                if (by_func < 0) { const char *e = getenv("TLG_THREAD_PROFILE_FUNC"); by_func = e && *e == '1'; }
+                if (by_func && !(image_base && pc - image_base < image_bytes)) {
+                    Dl_info fn;
+                    if (dladdr((void *)pc, &fn) && fn.dli_saddr) pc = (uintptr_t)fn.dli_saddr;
+                }
                 describe_address(at, sizeof(at), pc);
                 if (!(image_base && pc - image_base < image_bytes)) {
                     for (unsigned f = 0; f < c->frames; ++f) {
