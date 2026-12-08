@@ -277,6 +277,10 @@ private:
     AmdGpu::Liverpool* liverpool;
     DescriptorHeap desc_heap;
     vk::UniquePipelineCache pipeline_cache;
+    /// tlg: held by the driver cache saver while it reads pipeline_cache, and by
+    /// ReloadMainCacheLazily while it replaces it: the saver thread runs during a precompile, and
+    /// merged from the handle the reload had just destroyed (SIGSEGV in mergePipelineCaches).
+    std::mutex pipeline_cache_swap_mutex;
     vk::UniquePipelineLayout pipeline_layout;
     Shader::Profile profile{};
     Shader::Pools pools;
