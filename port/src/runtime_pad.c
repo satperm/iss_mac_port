@@ -913,6 +913,51 @@ static int gameplay_started(void) {
     last_check=now; last_draws=draws; last_flips=c.shown;
     return gameplay_seen;
 }
+/* Cutscene skip (runtime_cutscene.c): Backspace, or the touchpad held for a second, while a story
+ * cutscene plays; a notice says so when one starts. TLG_SKIP_CUTSCENES=0: off.
+ * TLG_SKIP_CUTSCENE_AFTER=<s>: skips each one by itself s seconds in (tests). */
+/* Weak stand-in for the tests that link runtime_pad.c alone (the game links runtime_cutscene.c). */
+__attribute__((weak)) int runtime_cutscene_find(int stop_them, char *first_name, size_t size) {
+    (void)stop_them; if (first_name && size) first_name[0]=0; return 0;
+}
+static void cutscene_skip_poll(const PadData *d) {
+    static int enabled=-1; static long after=-1;
+    static uint64_t touch_since, last_look, seen_since; static int key_was_down, done, playing;
+    if (enabled<0) {
+        const char *e=getenv("TLG_SKIP_CUTSCENES"); enabled=!(e && e[0]=='0');
+        const char *a=getenv("TLG_SKIP_CUTSCENE_AFTER"); after=a && *a ? atol(a) : -1;
+    }
+    if (!enabled) return;
+    const uint64_t now=now_us();
+    char name[96];
+    if (now-last_look>=500000u) { /* is a cutscene on? (twice a second) */
+        last_look=now;
+        const int on=runtime_cutscene_find(0,name,sizeof(name))>0;
+        if (on && !playing) {
+            seen_since=now;
+            printf("Runtime: cutscene %s (Backspace or a held touchpad skips it)\n",name);
+            tlggpu_overlay_notice("Backspace or hold the touchpad: skip the cutscene",4.0f);
+        }
+        playing=on;
+    }
+    const bool *k=tlggpu_split_keyboard();
+    if (!k && sdl_ready>0) k=SDL_GetKeyboardState(NULL);
+    const int key=k && k[SDL_SCANCODE_BACKSPACE];
+    if (d->buttons & BTN_TOUCHPAD) { if (!touch_since) touch_since=now; } else touch_since=0;
+    const int held=touch_since && now-touch_since>=1000000u;
+    const int timed=playing && after>=0 && now-seen_since>=(uint64_t)after*1000000u;
+    if (((key && !key_was_down) || held || timed) && !done && playing) {
+        const int n=runtime_cutscene_find(1,name,sizeof(name));
+        if (n) {
+            printf("Runtime: cutscene %s skipped%s\n",name,timed && !key && !held ? " (TLG_SKIP_CUTSCENE_AFTER)" : "");
+            tlggpu_overlay_notice("Cutscene skipped",2.0f);
+            playing=0;
+        }
+        done=1;
+    }
+    if (!key && !held && !timed) done=0;
+    key_was_down=key;
+}
 static void record_sample(const PadData *d) {
     static const char *path; static int checked, f9_was_down, auto_done;
     static long auto_seconds;
@@ -1023,6 +1068,7 @@ static void sample(PadData *d) {
         d->left_x=d->left_y=d->right_x=d->right_y=128;
     }
     if (tlggpu_overlay_captures_input()) { hold_after_capture=1; click.side=-1; return; }
+    cutscene_skip_poll(d);
     record_sample(d); /* the click sources as they are: a replay plays them again */
     read_inject();
     replay_sample(d);
