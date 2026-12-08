@@ -16,6 +16,10 @@
 #include <unordered_set>
 #ifdef __APPLE__
 #include <sys/sysctl.h>
+#ifdef __APPLE__
+#include <dlfcn.h>
+#include <mach-o/dyld.h>
+#endif
 #endif
 #include "common/assert.h"
 #include "common/assert_scope.h"
@@ -735,12 +739,42 @@ unsigned BuildThreads() {
     const unsigned long long ram = pages > 0 && page_size > 0 ? u64(pages) * u64(page_size) : 0;
     return ram >= (16ull << 30) - (512ull << 20) ? std::min(2 * base + 2, 32u) : base;
 }
+/// tlg: while a compilation runs, our MoltenVK keeps new modules' SPIR-V LZ4-compressed instead of
+/// LZFSE (mvkTlgSetSpirvLzfse): they are all released at the end, and LZFSE took 3 s more of the
+/// first start's 20. The stock MoltenVK has no such function: nothing changes.
+class FastSpirvCompression {
+public:
+    FastSpirvCompression() { Set(0); }
+    ~FastSpirvCompression() { Set(-1); }
+
+private:
+    static void Set(int lzfse) {
+#ifdef __APPLE__
+        using SetFn = void (*)(int);
+        static const SetFn set = [] {
+            for (uint32_t i = 0, count = _dyld_image_count(); i < count; ++i) {
+                const char* name = _dyld_get_image_name(i);
+                if (name && std::strstr(name, "libMoltenVK")) {
+                    void* handle = dlopen(name, RTLD_LAZY | RTLD_NOLOAD);
+                    return handle ? reinterpret_cast<SetFn>(dlsym(handle, "mvkTlgSetSpirvLzfse"))
+                                  : SetFn{};
+                }
+            }
+            return SetFn{};
+        }();
+        if (set) {
+            set(lzfse);
+        }
+#endif
+    }
+};
 } // namespace
 
 Precompile::Result PipelineCache::Precompile(
     const std::vector<Precompile::Record>& records,
     const std::function<void(u32 done, u32 total)>& progress) {
     Precompile::Result result{};
+    const FastSpirvCompression fast_spirv;
     // Opens the shader cache (rebuilt when the profile changed) and reads its indices, so the
     // shaders and pipelines built here are saved like the game's own.
     CheckCacheProfile();
