@@ -54,7 +54,16 @@ u32 DefaultWorkerCount() {
     // Workers are SCHED_IDLE and claim whole buffers, so more of them only use more idle
     // cores: half the cores (Steam Deck 4, 16-thread desktop 8), physical cores with
     // TLG_PHYS_CORES=1.
+#ifdef __APPLE__
+    // tlg (macOS): at most 4. With 8+ performance cores the helpers run user-initiated and take
+    // performance cores from the game's own threads; on smaller chips they share the few
+    // efficiency cores. M3 Max, Seattle (CPU-bound), 2026-12-08: 7 workers 108.9 FPS (4 runs),
+    // 5 114.0, 4 115.7 (4 runs, unprepared draws 13-29k -> 1.4-3.8k per 5 s), 0 115.0 with the
+    // GPU thread at 86% instead of 61%; truck (GPU-bound) 109.7 vs 109.3. TLG_PREP_WORKERS=n.
+    return std::clamp<u32>(TlgThreads::SizingCount() / 2, 1, 4);
+#else
     return std::clamp<u32>(TlgThreads::SizingCount() / 2, 1, 8);
+#endif
 }
 
 /// Flattened user data of one submission: chunks never move, so the GPU thread can read a
