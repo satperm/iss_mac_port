@@ -210,6 +210,17 @@ DrawPreparation::DrawPreparation(PipelineCache& pipeline_cache_)
                 worker_count, TlgThreads::Available());
 }
 
+namespace {
+/// tlg: TLG_PREP_SPLIT_CV=0 restores one condition variable for the scanner and the workers.
+bool SplitCv() {
+    static const bool on = [] {
+        const char* v = std::getenv("TLG_PREP_SPLIT_CV");
+        return !(v && *v == '0');
+    }();
+    return on;
+}
+} // namespace
+
 DrawPreparation::~DrawPreparation() {
     for (auto& worker : workers) {
         worker.request_stop();
@@ -218,6 +229,7 @@ DrawPreparation::~DrawPreparation() {
         scanner.request_stop();
     }
     cv.notify_all();
+    scan_cv.notify_all();
     workers.clear();
     scanner = {};
 }
@@ -245,7 +257,11 @@ void DrawPreparation::Enqueue(u64 seq, std::shared_ptr<Submission> submission) {
         std::scoped_lock lk{mutex};
         submissions.push_back(std::move(submission));
     }
-    cv.notify_all();
+    if (SplitCv()) {
+        scan_cv.notify_one(); // only the scanner can use an unscanned buffer
+    } else {
+        cv.notify_all();
+    }
 }
 
 void DrawPreparation::BeginSubmission(u64 seq, const AmdGpu::Regs& regs, u64 reg_checksum) {
@@ -263,6 +279,7 @@ void DrawPreparation::BeginSubmission(u64 seq, const AmdGpu::Regs& regs, u64 reg
         baseline_seq = tail_seq = seq;
         baseline_ready = true;
         cv.notify_all();
+        scan_cv.notify_all();
     }
     // Idle helpers can starve on a busy CPU. Rather than queueing without bound, restart
     // them from the GPU thread's own state (one register copy) once the scanner lags.
@@ -277,6 +294,7 @@ void DrawPreparation::BeginSubmission(u64 seq, const AmdGpu::Regs& regs, u64 reg
         }
         ++rebases;
         cv.notify_all();
+        scan_cv.notify_all();
     }
     if (!submissions.empty() && seq >= submissions.front()->seq &&
         seq - submissions.front()->seq < submissions.size()) {
@@ -333,7 +351,7 @@ void DrawPreparation::ScannerLoop(std::stop_token stop) {
     u64 next_seq = 0;
     {
         std::unique_lock lk{mutex};
-        cv.wait(lk, stop, [&] { return baseline_ready; });
+        (SplitCv() ? scan_cv : cv).wait(lk, stop, [&] { return baseline_ready; });
         if (stop.stop_requested()) {
             return;
         }
@@ -346,7 +364,7 @@ void DrawPreparation::ScannerLoop(std::stop_token stop) {
         std::shared_ptr<Submission> submission;
         {
             std::unique_lock lk{mutex};
-            cv.wait(lk, stop, [&] {
+            (SplitCv() ? scan_cv : cv).wait(lk, stop, [&] {
                 return next_seq < tail_seq ||
                        (!submissions.empty() && submissions.back()->seq >= next_seq);
             });

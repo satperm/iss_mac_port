@@ -147,7 +147,10 @@ private:
     u64 rebases = 0; ///< scanner restarts from the GPU thread state (TLG_FRAME_STATS)
     bool baseline_ready{}; ///< guarded by `mutex`
     std::mutex mutex;
-    std::condition_variable_any cv;
+    std::condition_variable_any cv; ///< workers (and, with TLG_PREP_SPLIT_CV=0, the scanner)
+    /// tlg: the scanner's own: a queued buffer woke all workers too (nothing claimable until it is
+    /// scanned), which then took `mutex` while the game's main thread queued the next one.
+    std::condition_variable_any scan_cv;
     std::deque<std::shared_ptr<Submission>> submissions; ///< ordered by seq
     std::atomic<u64> gpu_seq{0};
     std::shared_ptr<Submission> current;
