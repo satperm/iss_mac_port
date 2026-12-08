@@ -227,6 +227,13 @@ static int game_main(int argc, char **argv) {
     runtime_thread_attach_main();
     runtime_set_procparam(image + procparam);
     if (native_gpu_enabled) tlggpu_set_guest_image((uintptr_t)image, rsize);
+    {   /* TLG_FREEZE_REPORT_SECONDS (default 10, 0 = off), as probe.c: no new frame for that long
+         * writes every thread's wait and frames to the log; TLG_THREAD_PROFILE_MS samples threads
+         * in-process (sample/xctrace could not read thread state here, 2026-12-08). */
+        const char *freeze = getenv("TLG_FREEZE_REPORT_SECONDS");
+        unsigned seconds = freeze && *freeze ? (unsigned)strtoul(freeze, NULL, 10) : 10;
+        runtime_freeze_start((uintptr_t)image, rsize, native_gpu_enabled ? seconds : 0);
+    }
     runtime_cutscene_attach((unsigned char *)image);
     if (native_gpu_enabled) {   /* draw distance menu (probe.c install_view_tuning): data via tlg_view_attach, code via hooks */
         int native_view_signature(const unsigned char *image, uint64_t size); void tlg_view_attach(unsigned char *guest_image);
