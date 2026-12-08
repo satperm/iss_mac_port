@@ -151,6 +151,17 @@ private:
     /// tlg: the scanner's own: a queued buffer woke all workers too (nothing claimable until it is
     /// scanned), which then took `mutex` while the game's main thread queued the next one.
     std::condition_variable_any scan_cv;
+    /// tlg: queued buffers wait here for the scanner or the GPU thread (DrainInbox, under `mutex`),
+    /// so the game's main thread does not take `mutex` to queue one (3% of its time in Seattle).
+    std::mutex inbox_mutex;
+    std::vector<std::shared_ptr<Submission>> inbox;
+    std::atomic<u32> inbox_count{0};
+    /// The scanner sleeps on scan_cv with scan_mutex (never `mutex`): woken by a queued buffer
+    /// (inbox_count) or a kick (baseline, rebase, buffers the GPU thread drained for it).
+    std::mutex scan_mutex;
+    std::atomic<bool> scan_kick{false};
+    bool DrainInbox(); ///< `mutex` held; true when it moved buffers
+    void KickScanner();
     std::deque<std::shared_ptr<Submission>> submissions; ///< ordered by seq
     std::atomic<u64> gpu_seq{0};
     std::shared_ptr<Submission> current;

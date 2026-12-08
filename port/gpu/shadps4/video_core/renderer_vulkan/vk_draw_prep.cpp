@@ -229,7 +229,7 @@ DrawPreparation::~DrawPreparation() {
         scanner.request_stop();
     }
     cv.notify_all();
-    scan_cv.notify_all();
+    KickScanner();
     workers.clear();
     scanner = {};
 }
@@ -253,15 +253,40 @@ void DrawPreparation::Enqueue(u64 seq, std::shared_ptr<Submission> submission) {
         return;
     }
     submission->seq = seq;
+    if (SplitCv()) {
+        {
+            std::scoped_lock lk{inbox_mutex};
+            inbox.push_back(std::move(submission));
+            inbox_count.fetch_add(1, std::memory_order_seq_cst);
+        }
+        { std::scoped_lock lk{scan_mutex}; } // the scanner is past its check or waiting
+        scan_cv.notify_one();
+        return;
+    }
     {
         std::scoped_lock lk{mutex};
         submissions.push_back(std::move(submission));
     }
-    if (SplitCv()) {
-        scan_cv.notify_one(); // only the scanner can use an unscanned buffer
-    } else {
-        cv.notify_all();
+    cv.notify_all();
+}
+
+bool DrawPreparation::DrainInbox() {
+    if (inbox_count.load(std::memory_order_seq_cst) == 0) {
+        return false;
     }
+    std::scoped_lock lk{inbox_mutex};
+    for (auto& submission : inbox) {
+        submissions.push_back(std::move(submission));
+    }
+    inbox.clear();
+    inbox_count.store(0, std::memory_order_seq_cst);
+    return true;
+}
+
+void DrawPreparation::KickScanner() {
+    scan_kick.store(true, std::memory_order_seq_cst);
+    { std::scoped_lock lk{scan_mutex}; }
+    scan_cv.notify_all();
 }
 
 void DrawPreparation::BeginSubmission(u64 seq, const AmdGpu::Regs& regs, u64 reg_checksum) {
@@ -272,6 +297,9 @@ void DrawPreparation::BeginSubmission(u64 seq, const AmdGpu::Regs& regs, u64 reg
     }
     gpu_seq.store(seq, std::memory_order_release);
     std::scoped_lock lk{mutex};
+    if (DrainInbox()) {
+        KickScanner(); // it would sleep: inbox_count is 0 again
+    }
     if (!baseline_ready) {
         initial_regs = std::make_unique<AmdGpu::Regs>(regs);
         tail_regs = std::make_unique<AmdGpu::Regs>(regs);
@@ -279,7 +307,7 @@ void DrawPreparation::BeginSubmission(u64 seq, const AmdGpu::Regs& regs, u64 reg
         baseline_seq = tail_seq = seq;
         baseline_ready = true;
         cv.notify_all();
-        scan_cv.notify_all();
+        KickScanner();
     }
     // Idle helpers can starve on a busy CPU. Rather than queueing without bound, restart
     // them from the GPU thread's own state (one register copy) once the scanner lags.
@@ -294,7 +322,7 @@ void DrawPreparation::BeginSubmission(u64 seq, const AmdGpu::Regs& regs, u64 reg
         }
         ++rebases;
         cv.notify_all();
-        scan_cv.notify_all();
+        KickScanner();
     }
     if (!submissions.empty() && seq >= submissions.front()->seq &&
         seq - submissions.front()->seq < submissions.size()) {
@@ -346,40 +374,68 @@ void DrawPreparation::Collect() {
 void DrawPreparation::ScannerLoop(std::stop_token stop) {
     Common::SetCurrentThreadName("tlg:DrawScan");
     TlgThreads::MakeBackground();
+    const bool split = SplitCv();
+    const auto sleep = [&] {
+        std::unique_lock sl{scan_mutex};
+        scan_cv.wait(sl, stop, [&] {
+            return inbox_count.load(std::memory_order_seq_cst) != 0 ||
+                   scan_kick.exchange(false, std::memory_order_seq_cst);
+        });
+    };
     std::unique_ptr<AmdGpu::Regs> regs;
     u64 checksum = 0;
     u64 next_seq = 0;
-    {
+    for (;;) {
         std::unique_lock lk{mutex};
-        (SplitCv() ? scan_cv : cv).wait(lk, stop, [&] { return baseline_ready; });
+        if (!split) {
+            cv.wait(lk, stop, [&] { return baseline_ready; });
+        }
         if (stop.stop_requested()) {
             return;
         }
-        regs = std::make_unique<AmdGpu::Regs>(*initial_regs);
-        checksum = initial_checksum;
-        next_seq = baseline_seq;
+        if (baseline_ready) {
+            regs = std::make_unique<AmdGpu::Regs>(*initial_regs);
+            checksum = initial_checksum;
+            next_seq = baseline_seq;
+            break;
+        }
+        lk.unlock();
+        sleep();
     }
     AmdGpu::RegDirty dirty;
     while (!stop.stop_requested()) {
         std::shared_ptr<Submission> submission;
+        bool rebased = false;
         {
             std::unique_lock lk{mutex};
-            (SplitCv() ? scan_cv : cv).wait(lk, stop, [&] {
+            const auto ready = [&] {
+                DrainInbox();
                 return next_seq < tail_seq ||
                        (!submissions.empty() && submissions.back()->seq >= next_seq);
-            });
-            if (stop.stop_requested()) {
-                return;
+            };
+            if (!split) {
+                cv.wait(lk, stop, ready);
+                if (stop.stop_requested()) {
+                    return;
+                }
+            } else if (!ready()) {
+                lk.unlock();
+                sleep();
+                continue;
             }
             if (next_seq < tail_seq) {
                 // Rebased by the GPU thread: continue from its state.
                 *regs = *tail_regs;
                 checksum = tail_checksum;
                 next_seq = tail_seq;
-                continue;
+                rebased = true;
+            } else {
+                // Unscanned buffers are only collected by a rebase, so `next_seq` is still queued.
+                submission = submissions[next_seq - submissions.front()->seq];
             }
-            // Unscanned buffers are only collected by a rebase, so `next_seq` is still queued.
-            submission = submissions[next_seq - submissions.front()->seq];
+        }
+        if (rebased) {
+            continue;
         }
         submission->start_checksum = checksum;
         dirty.Clear();
