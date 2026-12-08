@@ -75,6 +75,7 @@ struct PageManager::Impl {
     static constexpr size_t NUM_ADDRESS_PAGES = 1ULL << (40 - PM_PAGE_BITS);
     static constexpr size_t NUM_ADDRESS_LOCKS = NUM_ADDRESS_PAGES / PAGES_PER_LOCK;
     inline static Vulkan::Rasterizer* rasterizer;
+    inline static Impl* self; ///< tlg: the fault loop guard reads the page states
 
     Impl() = default;
     virtual ~Impl() {
@@ -165,11 +166,116 @@ struct PageManager::Impl {
             e.object=TlgPerf::Hash(addr);e.a=site;e.b=write;
             TlgPerf::Emit(e);
         }
+        if (const int verdict = BreakFaultLoop(context, addr, write, start); verdict != 0) {
+            return verdict > 0;
+        }
         const bool handled = HandleGuestFault(context, addr);
         ProfileFault(context, addr, write,
                      static_cast<u64>(std::chrono::duration_cast<std::chrono::nanoseconds>(
                          std::chrono::steady_clock::now() - start).count()));
         return handled;
+    }
+
+    // tlg: a fault the trackers report as handled without opening the page repeats forever. A
+    // 2026-12-07 playthrough hung 2.5 h in: the draw recording thread read a page of a just made
+    // buffer arena, ReadMemory answered "handled" and the page stayed closed (memmove in a fault
+    // loop, no crash report). When one thread faults at the same instruction and address for over
+    // TLG_FAULT_LOOP_MS (default 2000; 0 = off) and 20000 times, log the page's state and open it
+    // for reads and writes: its data may be stale, a hang is worse. A page that cannot be opened
+    // (not mapped at all) is left to the crash report. Returns 1 opened, -1 give up, 0 go on.
+    static int BreakFaultLoop(void* context, VAddr addr, bool write,
+                              std::chrono::steady_clock::time_point now) {
+        static const int64_t limit_ms = [] {
+            const char* e = std::getenv("TLG_FAULT_LOOP_MS");
+            return e && *e ? std::strtoll(e, nullptr, 10) : 2000;
+        }();
+        if (limit_ms <= 0) {
+            return 0;
+        }
+        static thread_local uintptr_t last_pc = 0;
+        static thread_local VAddr last_addr = 0;
+        static thread_local u64 repeats = 0;
+        static thread_local std::chrono::steady_clock::time_point first{};
+        const auto pc = reinterpret_cast<uintptr_t>(Common::GetRip(context));
+        if (pc != last_pc || addr != last_addr) {
+            if (repeats >= 200 && last_pc) {
+                // How long the loop lasted: the write loops resolve when another thread lets the
+                // page go, and their length is what the draw recording thread lost.
+                static std::atomic<u32> ended{0};
+                if (ended.fetch_add(1, std::memory_order_relaxed) < 100) {
+                    std::printf("GPU: fault loop on %#llx ended after %llu faults, %.1f ms\n",
+                                static_cast<unsigned long long>(last_addr),
+                                static_cast<unsigned long long>(repeats),
+                                std::chrono::duration<double, std::milli>(now - first).count());
+                    std::fflush(stdout);
+                }
+            }
+            last_pc = pc;
+            last_addr = addr;
+            repeats = 0;
+            first = now;
+            return 0;
+        }
+        const VAddr page = addr & ~VAddr(PM_PAGE_SIZE - 1);
+        ++repeats;
+        // TLG_FAULT_LOOP_WRITES=1: a repeating write fault invalidates the whole page the same
+        // way (as if the CPU wrote all of it: readbacks first, then re-uploads). Off by default
+        // until a playthrough shows those loops cost frames (FillBuffer on the draw recording
+        // thread, ~14 an hour, most end by themselves).
+        static const bool write_pages = [] {
+            const char* e = std::getenv("TLG_FAULT_LOOP_WRITES");
+            return e && *e == '1';
+        }();
+        if (repeats == 200 && write && write_pages && rasterizer && self) {
+            const bool gpu = rasterizer->IsGpuSideThread();
+            const u8 before = self->cached_pages[page >> PM_PAGE_BITS].num_write_watchers;
+            rasterizer->InvalidateMemory(page, PM_PAGE_SIZE, gpu);
+            static std::atomic<u32> logged{0};
+            if (logged.fetch_add(1, std::memory_order_relaxed) < 20) {
+                std::printf("GPU: fault loop on %#llx (write, %s thread): invalidated the whole page, "
+                            "write watchers %u -> %u\n",
+                            static_cast<unsigned long long>(addr), gpu ? "GPU-side" : "guest", before,
+                            self->cached_pages[page >> PM_PAGE_BITS].num_write_watchers);
+                std::fflush(stdout);
+            }
+            return 1;
+        }
+        if (repeats == 200 && !write && rasterizer && self) {
+            // Protection is per page (16 KiB natively, 4 KiB under Rosetta) but the handler
+            // resolves the 8 faulting bytes: a readback pending on another part of the page (an
+            // image or buffer next to the bytes) keeps it closed. Resolve the whole page once.
+            const u8 before = self->cached_pages[page >> PM_PAGE_BITS].num_read_watchers;
+            const bool gpu = rasterizer->IsGpuSideThread();
+            rasterizer->ReadMemory(page, PM_PAGE_SIZE, gpu, false);
+            static std::atomic<u32> logged{0};
+            if (logged.fetch_add(1, std::memory_order_relaxed) < 20) {
+                std::printf("GPU: fault loop on %#llx (read, %s thread): resolved the whole page, "
+                            "read watchers %u -> %u\n",
+                            static_cast<unsigned long long>(addr), gpu ? "GPU-side" : "guest", before,
+                            self->cached_pages[page >> PM_PAGE_BITS].num_read_watchers);
+                std::fflush(stdout);
+            }
+            return 1;
+        }
+        if (repeats < 20000 ||
+            std::chrono::duration_cast<std::chrono::milliseconds>(now - first).count() < limit_ms) {
+            return 0;
+        }
+        const auto& state = self ? self->cached_pages[page >> PM_PAGE_BITS] : PageState{};
+        const bool gpu_thread = rasterizer && rasterizer->IsGpuSideThread();
+        const bool mapped = rasterizer && rasterizer->IsMapped(addr, 8);
+        const int rc = ::mprotect(reinterpret_cast<void*>(page), PM_PAGE_SIZE, PROT_READ | PROT_WRITE);
+        std::printf("GPU: fault loop on %#llx (%s, %s thread, pc %#llx, %llu faults in %lld ms; "
+                    "GPU mapped %d, read watchers %u, write watchers %u): %s\n",
+                    static_cast<unsigned long long>(addr), write ? "write" : "read",
+                    gpu_thread ? "GPU-side" : "guest", static_cast<unsigned long long>(pc),
+                    static_cast<unsigned long long>(repeats),
+                    static_cast<long long>(std::chrono::duration_cast<std::chrono::milliseconds>(now - first).count()),
+                    mapped ? 1 : 0, state.num_read_watchers, state.num_write_watchers,
+                    rc == 0 ? "opened the page (its data may be stale)" : "the page cannot be opened");
+        std::fflush(stdout);
+        last_pc = 0;
+        return rc == 0 ? 1 : -1;
     }
 
     // tlg: per-instruction fault policies. TLG_LAGGED_READS / TLG_NOWAIT_WRITES=<offset>[,...]:
@@ -531,6 +637,7 @@ public:
 struct SignalImpl : public PageManager::Impl {
     SignalImpl(Vulkan::Rasterizer* rasterizer_) : Impl() {
         rasterizer = rasterizer_;
+        self = this;
 
         // Should be called first.
         constexpr auto priority = std::numeric_limits<u32>::min();
