@@ -2198,6 +2198,22 @@ void TextureCache::RunGarbageCollector() {
 
     GarbageCollectImages();
     GarbageCollectSamplers();
+    {   // tlg: memory for the Perf line, about once a second
+        static auto last = std::chrono::steady_clock::time_point{};
+        const auto now = std::chrono::steady_clock::now();
+        if (now - last >= std::chrono::seconds(1)) {
+            last = now;
+            TlgStats::texture_bytes.store(total_used_memory, std::memory_order_relaxed);
+            TlgStats::texture_images.store(image_count, std::memory_order_relaxed);
+            VmaBudget budgets[VK_MAX_MEMORY_HEAPS]{};
+            vmaGetHeapBudgets(instance.GetAllocator(), budgets);
+            u64 used = 0;
+            for (const auto& b : budgets) {
+                used += b.usage;
+            }
+            TlgStats::vk_heap_bytes.store(used, std::memory_order_relaxed);
+        }
+    }
     // tlg: TLG_MEM_REPORT=1: images and the allocator's memory by type every 10 s.
     static const bool mem_report = [] {
         const char* env = std::getenv("TLG_MEM_REPORT");

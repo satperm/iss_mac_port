@@ -168,6 +168,9 @@ inline std::atomic<std::uint64_t> texture_upgrades{0}, texture_upgrade_bytes{0};
 /// tlg: cumulative counters for the Perf line (tlg_perf_line.cpp), never reset by other reports.
 inline std::atomic<std::uint64_t> held_frames{0}, pipelines_built{0}, render_passes{0}, perf_faults{0};
 inline std::atomic<std::uint64_t> unbounded_binds{0}, unbounded_bind_mb{0};
+/// tlg: memory for the Perf line (tex_mb, vk_mb), refreshed by the texture cache's collector about
+/// once a second: images' memory as the cache counts it, and Vulkan heap usage (VMA budgets).
+inline std::atomic<std::uint64_t> texture_bytes{0}, texture_images{0}, vk_heap_bytes{0};
 /// tlg: draws skipped while a shader stage (module) or the pipeline itself was still compiling.
 inline std::atomic<std::uint64_t> skipped_shader{0}, skipped_pipeline{0};
 } // namespace TlgStats

@@ -234,6 +234,7 @@ static int game_main(int argc, char **argv) {
         unsigned seconds = freeze && *freeze ? (unsigned)strtoul(freeze, NULL, 10) : 10;
         runtime_freeze_start((uintptr_t)image, rsize, native_gpu_enabled ? seconds : 0);
     }
+    runtime_cutscene_attach((unsigned char *)image);
     if (native_gpu_enabled) {   /* draw distance menu (probe.c install_view_tuning): data via tlg_view_attach, code via hooks */
         int native_view_signature(const unsigned char *image, uint64_t size); void tlg_view_attach(unsigned char *guest_image);
         if (native_view_signature(image, size)) { tlg_view_attach(image); puts("Draw distance: ready (lifted hooks)"); }
@@ -260,7 +261,8 @@ static int game_main(int argc, char **argv) {
     fail("entry returned");
 }
 
-static void *game_thread(void *p) { (void)p; exit(game_main(main_argc, main_argv)); return NULL; }
+/* Named so the Perf line counts the game's main thread apart from the unnamed system threads. */
+static void *game_thread(void *p) { (void)p; pthread_setname_np("tlg:GameMain"); exit(game_main(main_argc, main_argv)); return NULL; }
 int main(int argc, char **argv) {
     setvbuf(stdout, NULL, _IONBF, 0);
     main_argc = argc; main_argv = argv;

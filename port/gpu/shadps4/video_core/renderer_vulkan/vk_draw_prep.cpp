@@ -54,7 +54,16 @@ u32 DefaultWorkerCount() {
     // Workers are SCHED_IDLE and claim whole buffers, so more of them only use more idle
     // cores: half the cores (Steam Deck 4, 16-thread desktop 8), physical cores with
     // TLG_PHYS_CORES=1.
+#ifdef __APPLE__
+    // tlg (macOS): at most 4. With 8+ performance cores the helpers run user-initiated and take
+    // performance cores from the game's own threads; on smaller chips they share the few
+    // efficiency cores. M3 Max, Seattle (CPU-bound), 2026-12-08: 7 workers 108.9 FPS (4 runs),
+    // 5 114.0, 4 115.7 (4 runs, unprepared draws 13-29k -> 1.4-3.8k per 5 s), 0 115.0 with the
+    // GPU thread at 86% instead of 61%; truck (GPU-bound) 109.7 vs 109.3. TLG_PREP_WORKERS=n.
+    return std::clamp<u32>(TlgThreads::SizingCount() / 2, 1, 4);
+#else
     return std::clamp<u32>(TlgThreads::SizingCount() / 2, 1, 8);
+#endif
 }
 
 /// Flattened user data of one submission: chunks never move, so the GPU thread can read a
@@ -210,6 +219,29 @@ DrawPreparation::DrawPreparation(PipelineCache& pipeline_cache_)
                 worker_count, TlgThreads::Available());
 }
 
+namespace {
+/// tlg: TLG_PREP_SPLIT_CV=0 restores one condition variable for the scanner and the workers.
+bool SplitCv() {
+    static const bool on = [] {
+        const char* v = std::getenv("TLG_PREP_SPLIT_CV");
+        return !(v && *v == '0');
+    }();
+    return on;
+}
+
+/// tlg: the scanner counts the draws and allocates their slots in the pass it makes anyway,
+/// instead of a second walk over every packet on the game's submit thread (~4% of the game's
+/// main thread in Seattle). Until a submission is scanned, NextDraw() hands out nothing but
+/// still advances, so the ordinals stay aligned. TLG_PREP_COUNT_ON_SCAN=0: count in Build().
+bool CountOnScan() {
+    static const bool on = [] {
+        const char* v = std::getenv("TLG_PREP_COUNT_ON_SCAN");
+        return !(v && *v == '0');
+    }();
+    return on;
+}
+} // namespace
+
 DrawPreparation::~DrawPreparation() {
     for (auto& worker : workers) {
         worker.request_stop();
@@ -218,6 +250,7 @@ DrawPreparation::~DrawPreparation() {
         scanner.request_stop();
     }
     cv.notify_all();
+    KickScanner();
     workers.clear();
     scanner = {};
 }
@@ -229,10 +262,12 @@ std::shared_ptr<DrawPreparation::Submission> DrawPreparation::Build(
     }
     auto submission = std::make_shared<Submission>();
     submission->commands.assign(commands.begin(), commands.end());
-    ForEachPacket(submission->commands, [&](const AmdGpu::PM4Header* header) {
-        submission->num_draws += IsDirectDraw(header->type3.opcode);
-    });
-    submission->draws = std::make_unique<PreparedDraw[]>(submission->num_draws);
+    if (!CountOnScan()) {
+        ForEachPacket(submission->commands, [&](const AmdGpu::PM4Header* header) {
+            submission->num_draws += IsDirectDraw(header->type3.opcode);
+        });
+        submission->draws = std::make_unique<PreparedDraw[]>(submission->num_draws);
+    }
     return submission;
 }
 
@@ -241,11 +276,40 @@ void DrawPreparation::Enqueue(u64 seq, std::shared_ptr<Submission> submission) {
         return;
     }
     submission->seq = seq;
+    if (SplitCv()) {
+        {
+            std::scoped_lock lk{inbox_mutex};
+            inbox.push_back(std::move(submission));
+            inbox_count.fetch_add(1, std::memory_order_seq_cst);
+        }
+        { std::scoped_lock lk{scan_mutex}; } // the scanner is past its check or waiting
+        scan_cv.notify_one();
+        return;
+    }
     {
         std::scoped_lock lk{mutex};
         submissions.push_back(std::move(submission));
     }
     cv.notify_all();
+}
+
+bool DrawPreparation::DrainInbox() {
+    if (inbox_count.load(std::memory_order_seq_cst) == 0) {
+        return false;
+    }
+    std::scoped_lock lk{inbox_mutex};
+    for (auto& submission : inbox) {
+        submissions.push_back(std::move(submission));
+    }
+    inbox.clear();
+    inbox_count.store(0, std::memory_order_seq_cst);
+    return true;
+}
+
+void DrawPreparation::KickScanner() {
+    scan_kick.store(true, std::memory_order_seq_cst);
+    { std::scoped_lock lk{scan_mutex}; }
+    scan_cv.notify_all();
 }
 
 void DrawPreparation::BeginSubmission(u64 seq, const AmdGpu::Regs& regs, u64 reg_checksum) {
@@ -256,6 +320,9 @@ void DrawPreparation::BeginSubmission(u64 seq, const AmdGpu::Regs& regs, u64 reg
     }
     gpu_seq.store(seq, std::memory_order_release);
     std::scoped_lock lk{mutex};
+    if (DrainInbox()) {
+        KickScanner(); // it would sleep: inbox_count is 0 again
+    }
     if (!baseline_ready) {
         initial_regs = std::make_unique<AmdGpu::Regs>(regs);
         tail_regs = std::make_unique<AmdGpu::Regs>(regs);
@@ -263,6 +330,7 @@ void DrawPreparation::BeginSubmission(u64 seq, const AmdGpu::Regs& regs, u64 reg
         baseline_seq = tail_seq = seq;
         baseline_ready = true;
         cv.notify_all();
+        KickScanner();
     }
     // Idle helpers can starve on a busy CPU. Rather than queueing without bound, restart
     // them from the GPU thread's own state (one register copy) once the scanner lags.
@@ -277,6 +345,7 @@ void DrawPreparation::BeginSubmission(u64 seq, const AmdGpu::Regs& regs, u64 reg
         }
         ++rebases;
         cv.notify_all();
+        KickScanner();
     }
     if (!submissions.empty() && seq >= submissions.front()->seq &&
         seq - submissions.front()->seq < submissions.size()) {
@@ -295,7 +364,14 @@ void DrawPreparation::EndSubmission() {
 }
 
 const PreparedDraw* DrawPreparation::NextDraw() {
-    if (!current || current_draw >= current->num_draws) {
+    if (!current) {
+        return nullptr;
+    }
+    if (CountOnScan() && !current->scanned.load(std::memory_order_acquire)) {
+        ++current_draw; // not counted yet: keep the ordinal for when it is
+        return nullptr;
+    }
+    if (current_draw >= current->num_draws) {
         return nullptr;
     }
     const PreparedDraw* draw = &current->draws[current_draw++];
@@ -328,46 +404,86 @@ void DrawPreparation::Collect() {
 void DrawPreparation::ScannerLoop(std::stop_token stop) {
     Common::SetCurrentThreadName("tlg:DrawScan");
     TlgThreads::MakeBackground();
+    const bool split = SplitCv();
+    const bool count_on_scan = CountOnScan();
+    const auto sleep = [&] {
+        std::unique_lock sl{scan_mutex};
+        scan_cv.wait(sl, stop, [&] {
+            return inbox_count.load(std::memory_order_seq_cst) != 0 ||
+                   scan_kick.exchange(false, std::memory_order_seq_cst);
+        });
+    };
     std::unique_ptr<AmdGpu::Regs> regs;
     u64 checksum = 0;
     u64 next_seq = 0;
-    {
+    for (;;) {
         std::unique_lock lk{mutex};
-        cv.wait(lk, stop, [&] { return baseline_ready; });
+        if (!split) {
+            cv.wait(lk, stop, [&] { return baseline_ready; });
+        }
         if (stop.stop_requested()) {
             return;
         }
-        regs = std::make_unique<AmdGpu::Regs>(*initial_regs);
-        checksum = initial_checksum;
-        next_seq = baseline_seq;
+        if (baseline_ready) {
+            regs = std::make_unique<AmdGpu::Regs>(*initial_regs);
+            checksum = initial_checksum;
+            next_seq = baseline_seq;
+            break;
+        }
+        lk.unlock();
+        sleep();
     }
     AmdGpu::RegDirty dirty;
     while (!stop.stop_requested()) {
         std::shared_ptr<Submission> submission;
+        bool rebased = false;
         {
             std::unique_lock lk{mutex};
-            cv.wait(lk, stop, [&] {
+            const auto ready = [&] {
+                DrainInbox();
                 return next_seq < tail_seq ||
                        (!submissions.empty() && submissions.back()->seq >= next_seq);
-            });
-            if (stop.stop_requested()) {
-                return;
+            };
+            if (!split) {
+                cv.wait(lk, stop, ready);
+                if (stop.stop_requested()) {
+                    return;
+                }
+            } else if (!ready()) {
+                lk.unlock();
+                sleep();
+                continue;
             }
             if (next_seq < tail_seq) {
                 // Rebased by the GPU thread: continue from its state.
                 *regs = *tail_regs;
                 checksum = tail_checksum;
                 next_seq = tail_seq;
-                continue;
+                rebased = true;
+            } else {
+                // Unscanned buffers are only collected by a rebase, so `next_seq` is still queued.
+                submission = submissions[next_seq - submissions.front()->seq];
             }
-            // Unscanned buffers are only collected by a rebase, so `next_seq` is still queued.
-            submission = submissions[next_seq - submissions.front()->seq];
+        }
+        if (rebased) {
+            continue;
         }
         submission->start_checksum = checksum;
         dirty.Clear();
-        ForEachPacket(submission->commands, [&](const AmdGpu::PM4Header* header) {
-            AmdGpu::Liverpool::ApplyGraphicsRegisterPacket(*regs, header, checksum, &dirty);
-        });
+        if (count_on_scan) {
+            u32 num_draws = 0;
+            ForEachPacket(submission->commands, [&](const AmdGpu::PM4Header* header) {
+                AmdGpu::Liverpool::ApplyGraphicsRegisterPacket(*regs, header, checksum, &dirty);
+                num_draws += IsDirectDraw(header->type3.opcode);
+            });
+            // Published by the release store of `scanned` below.
+            submission->draws = std::make_unique<PreparedDraw[]>(num_draws);
+            submission->num_draws = num_draws;
+        } else {
+            ForEachPacket(submission->commands, [&](const AmdGpu::PM4Header* header) {
+                AmdGpu::Liverpool::ApplyGraphicsRegisterPacket(*regs, header, checksum, &dirty);
+            });
+        }
         submission->delta.Capture(*regs, dirty);
         submission->end_checksum = checksum;
         {
