@@ -458,6 +458,9 @@ struct PipelineCache::DriverCacheSaver {
     bool over_limit_logged = false;
 };
 
+// tlg-shader-key: skip begin. Code here does not shape the shaders, their metadata or the cached
+// pipeline entries, so edits do not start a fresh shader cache (gpu/CMakeLists.txt). Anything that
+// does belong outside these markers.
 bool PipelineCache::SaveDriverCache() {
     // The save is optional (0xCydral 4f16e00): an allocation failure on the saver thread must not
     // end the game; it is skipped and tried again later.
@@ -586,6 +589,7 @@ void PipelineCache::StopDriverCacheSaver() {
 }
 
 void StartMark(const char* what);
+// tlg-shader-key: skip end
 
 PipelineCache::PipelineCache(const Instance& instance_, Scheduler& scheduler_,
                              AmdGpu::Liverpool* liverpool_, u32 sparse_page_shift)
@@ -981,6 +985,9 @@ void PipelineCache::PublishShaders(bool wait) {
     }
 }
 
+// tlg-shader-key: skip begin. Code here does not shape the shaders, their metadata or the cached
+// pipeline entries, so edits do not start a fresh shader cache (gpu/CMakeLists.txt). Anything that
+// does belong outside these markers.
 void PipelineCache::PublishGraphics(bool wait) {
     // tlg: called for every draw. A robin_map's begin() walks its buckets to the first entry, and
     // the table keeps the size of its busiest moment: after the ~270 background builds of a load it
@@ -1299,6 +1306,7 @@ void PipelineCache::UseDefaultPipelineWait() {
         std::printf("GPU: a draw waits up to 4 ms for its pipeline (precompiled cache)\n");
     }
 }
+// tlg-shader-key: skip end
 
 const GraphicsPipeline* PipelineCache::GetGraphicsPipeline(const DrawIndirectParams params,
                                                            const PreparedDraw* prepared) {
