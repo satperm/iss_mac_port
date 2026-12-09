@@ -32,7 +32,10 @@ public:
 
     /// A draw of a candidate pipeline: colour 0 of `state` becomes the half-size image and
     /// `target_scale` is halved. False (state unchanged) when the pass does not qualify.
-    bool Redirect(RenderState& state, std::array<float, 2>& target_scale, vk::Format format);
+    /// `additive`: the draw adds light (dst factor One: fire, glows), which TLG_PARTICLES_DIV_ADD
+    /// may keep at a finer size than the alpha-blended smoke.
+    bool Redirect(RenderState& state, std::array<float, 2>& target_scale, vk::Format format,
+                  bool additive);
 
     /// Right before a redirected draw begins its pass: a run that ended in between (a barrier
     /// closed the pass and composited it) starts again.
@@ -69,6 +72,7 @@ private:
     vk::ImageLayout target_layout{};
     vk::Format target_format{};
     u32 target_width = 0, target_height = 0;
+    u32 run_divisor = 0; ///< of the open run
 
     vk::UniqueShaderModule vert, frag;
     vk::UniqueSampler sampler;
