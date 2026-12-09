@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <stdexcept>
 #include "common/assert.h"
 #include "common/types.h"
 
@@ -17,6 +18,13 @@ concept Container = requires(T t) {
     { t.begin() } -> std::same_as<typename T::iterator>;
     { t.end() } -> std::same_as<typename T::iterator>;
     { t.size() } -> std::convertible_to<std::size_t>;
+};
+
+/// tlg: a record cut short or damaged (a crash while the cache was written, a bad disk block).
+/// Thrown instead of an assert, so the warm-up skips that record and the game keeps running
+/// (after tlg_pc 4058ffa / 3d48a6c).
+struct CorruptData : std::runtime_error {
+    using std::runtime_error::runtime_error;
 };
 
 struct Archive {
@@ -42,8 +50,9 @@ struct Archive {
     }
 
     void Advance(size_t size) {
-        ASSERT_MSG(offset + size <= container.size(),
-                   "Invalid or corrupted deserialization container/shader cache");
+        if (offset + size > container.size()) {
+            throw CorruptData("Invalid or corrupted deserialization container/shader cache");
+        }
         offset += size;
     }
 
@@ -105,8 +114,9 @@ struct Writer {
 struct Reader {
     template <typename T>
     void Read(T* ptr, size_t size) {
-        ASSERT_MSG(ar.offset + size <= ar.container.size(),
-                   "Invalid or corrupted deserialization container/shader cache");
+        if (ar.offset + size > ar.container.size()) {
+            throw CorruptData("Invalid or corrupted deserialization container/shader cache");
+        }
         std::memcpy(reinterpret_cast<void*>(ptr), ar.CurrPtr(), size);
         ar.Advance(size);
     }
