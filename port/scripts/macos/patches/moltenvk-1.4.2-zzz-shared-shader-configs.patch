@@ -1,0 +1,80 @@
+diff --git a/MoltenVK/MoltenVK/GPUObjects/MVKPipeline.mm b/MoltenVK/MoltenVK/GPUObjects/MVKPipeline.mm
+index 078d30a..cedf49c 100644
+--- a/MoltenVK/MoltenVK/GPUObjects/MVKPipeline.mm
++++ b/MoltenVK/MoltenVK/GPUObjects/MVKPipeline.mm
+@@ -2680,7 +2680,7 @@ protected:
+ 	friend MVKPipelineCache;
+ 
+ 	bool next() { return (++_index < (_pSLCache ? _pSLCache->_shaderLibraries.size() : 0)); }
+-	SPIRVToMSLConversionConfiguration& getShaderConversionConfig() { return _pSLCache->_shaderLibraries[_index].first; }
++	const SPIRVToMSLConversionConfiguration& getShaderConversionConfig() { return *_pSLCache->_shaderLibraries[_index].first; }
+ 	MVKCompressor<std::string>& getCompressedMSL() { return _pSLCache->_shaderLibraries[_index].second->getCompressedMSL(); }
+ 	SPIRVToMSLConversionResultInfo& getShaderConversionResultInfo() { return _pSLCache->_shaderLibraries[_index].second->_shaderConversionResultInfo; }
+ 	MVKShaderCacheIterator(MVKShaderLibraryCache* pSLCache) : _pSLCache(pSLCache) {}
+diff --git a/MoltenVK/MoltenVK/GPUObjects/MVKShaderModule.h b/MoltenVK/MoltenVK/GPUObjects/MVKShaderModule.h
+index 34a81eb..6a47113 100644
+--- a/MoltenVK/MoltenVK/GPUObjects/MVKShaderModule.h
++++ b/MoltenVK/MoltenVK/GPUObjects/MVKShaderModule.h
+@@ -217,7 +217,9 @@ protected:
+ 	void merge(MVKShaderLibraryCache* other);
+ 
+ 	MVKVulkanAPIDeviceObject* _owner;
+-	MVKSmallVector<std::pair<mvk::SPIRVToMSLConversionConfiguration, MVKShaderLibrary*>> _shaderLibraries;
++	// tlg: the configuration is shared and never changed once cached: merging caches (the port seeds
++	// each compiler thread's cache with the main one) no longer copies every configuration.
++	MVKSmallVector<std::pair<std::shared_ptr<const mvk::SPIRVToMSLConversionConfiguration>, MVKShaderLibrary*>> _shaderLibraries;
+ 	std::mutex _compileLock;	// iss_mac_port (MoltenVK#2905): serializes conversions of one module
+ };
+ 
+diff --git a/MoltenVK/MoltenVK/GPUObjects/MVKShaderModule.mm b/MoltenVK/MoltenVK/GPUObjects/MVKShaderModule.mm
+index 0d405e3..9714f1d 100644
+--- a/MoltenVK/MoltenVK/GPUObjects/MVKShaderModule.mm
++++ b/MoltenVK/MoltenVK/GPUObjects/MVKShaderModule.mm
+@@ -375,8 +375,8 @@ MVKShaderLibrary* MVKShaderLibraryCache::findShaderLibrary(SPIRVToMSLConversionC
+ 														   VkPipelineCreationFeedback* pShaderFeedback,
+ 														   uint64_t startTime) {
+ 	for (auto& slPair : _shaderLibraries) {
+-		if (slPair.first.matches(*pShaderConfig)) {
+-			pShaderConfig->alignWith(slPair.first);
++		if (slPair.first->matches(*pShaderConfig)) {
++			pShaderConfig->alignWith(*slPair.first);
+ 			addPerformanceInterval(getPerformanceStats().shaderCompilation.shaderLibraryFromCache, startTime);
+ 			if (pShaderFeedback) {
+ 				pShaderFeedback->duration += mvkGetElapsedNanoseconds(startTime);
+@@ -391,15 +391,16 @@ MVKShaderLibrary* MVKShaderLibraryCache::findShaderLibrary(SPIRVToMSLConversionC
+ // matches() and alignWith() ignore the others (alignWith() resets them to unused), so lookups are
+ // unchanged, while a wide pipeline layout no longer stores its whole binding list once per
+ // library (~95k libraries: ~400 MB in the port's GPU process) and the linear lookups get shorter.
+-static SPIRVToMSLConversionConfiguration mvkTlgUsedOnly(const SPIRVToMSLConversionConfiguration& cfg) {
+-	SPIRVToMSLConversionConfiguration used;
++static std::shared_ptr<const SPIRVToMSLConversionConfiguration> mvkTlgUsedOnly(const SPIRVToMSLConversionConfiguration& cfg) {
++	auto usedPtr = std::make_shared<SPIRVToMSLConversionConfiguration>();
++	auto& used = *usedPtr;
+ 	used.options = cfg.options;
+ 	for (const auto& si : cfg.shaderInputs) { if (si.outIsUsedByShader) { used.shaderInputs.push_back(si); } }
+ 	for (const auto& so : cfg.shaderOutputs) { if (so.outIsUsedByShader) { used.shaderOutputs.push_back(so); } }
+ 	for (const auto& rb : cfg.resourceBindings) { if (rb.outIsUsedByShader) { used.resourceBindings.push_back(rb); } }
+ 	used.discreteDescriptorSets = cfg.discreteDescriptorSets;
+ 	used.dynamicBufferDescriptors = cfg.dynamicBufferDescriptors;
+-	return used;
++	return usedPtr;
+ }
+ 
+ // Adds and returns a new shader library configured from the specified conversion configuration.
+@@ -428,8 +429,14 @@ MVKShaderLibrary* MVKShaderLibraryCache::addShaderLibrary(const SPIRVToMSLConver
+ void MVKShaderLibraryCache::merge(MVKShaderLibraryCache* other) {
+ 	if ( !other ) { return; }
+ 	for (auto& otherPair : other->_shaderLibraries) {
+-		if ( !findShaderLibrary(&otherPair.first) ) {
+-			_shaderLibraries.emplace_back(mvkTlgUsedOnly(otherPair.first), new MVKShaderLibrary(*otherPair.second));
++		// tlg: a read-only lookup (findShaderLibrary() aligns the configuration it is given), and the
++		// cached configuration is shared, not copied.
++		bool found = false;
++		for (auto& slPair : _shaderLibraries) {
++			if (slPair.first == otherPair.first || slPair.first->matches(*otherPair.first)) { found = true; break; }
++		}
++		if ( !found ) {
++			_shaderLibraries.emplace_back(otherPair.first, new MVKShaderLibrary(*otherPair.second));
+ 			_shaderLibraries.back().second->_owner = _owner;
+ 		}
+ 	}
