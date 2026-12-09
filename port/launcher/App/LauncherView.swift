@@ -427,7 +427,7 @@ struct LauncherView: View {
                         label("Fire and smoke resolution", "Half: up to 13% more FPS in fire scenes.")
                     }
                     .pickerStyle(.segmented)
-                    .help("Fire and smoke are drawn at a lower resolution and blended over the picture. Half looks the same in play. Quarter adds about 4% in fire scenes at 4K, with softer flames.")
+                    .help("Fire and smoke are drawn at a lower resolution and blended over the picture. Half looks the same in play. Quarter draws the smoke at a quarter (fire stays at half) and adds about 3% in fire scenes at 4K.")
                 } header: { title("GPU particles", "flame") }
                 Section {
                     Toggle(isOn: $model.settings.gpuProcess) {

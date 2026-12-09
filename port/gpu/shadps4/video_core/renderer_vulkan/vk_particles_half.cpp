@@ -226,8 +226,21 @@ static u32 Divisor() {
     return d;
 }
 
+/// tlg: TLG_PARTICLES_DIV_ADD=2..4: the divisor of additive draws (fire, glows), default 2 (at
+/// most TLG_PARTICLES_DIV). So Quarter (DIV=4) puts the smoke at a quarter and keeps fire at half:
+/// small distant flames looked blocky at a quarter (owner, 4K village, 2026-12-09), and the FPS
+/// is the same (97.5 vs 97.4; half 94.7).
+static u32 AdditiveDivisor() {
+    static const u32 d = [] {
+        const char* env = std::getenv("TLG_PARTICLES_DIV_ADD");
+        return env ? std::clamp<u32>(u32(std::atoi(env)), 2, 4) : std::min(2u, Divisor());
+    }();
+    return d;
+}
+
 bool ParticlesHalf::Redirect(RenderState& state, std::array<float, 2>& target_scale,
-                             vk::Format format) {
+                             vk::Format format, bool additive) {
+    const u32 d = additive ? AdditiveDivisor() : Divisor();
     const auto& color = state.color_attachments[0];
     if (state.num_color_attachments != 1 || state.num_layers != 1 ||
         state.depth_stencil_attachment.has_depth || state.depth_stencil_attachment.has_stencil ||
@@ -243,12 +256,12 @@ bool ParticlesHalf::Redirect(RenderState& state, std::array<float, 2>& target_sc
         return false;
     }
     if (active && (target_view != color.image_view || target_width != state.width ||
-                   target_height != state.height || target_layout != color.image_layout)) {
-        Close(); // composites the open run
+                   target_height != state.height || target_layout != color.image_layout ||
+                   run_divisor != d)) {
+        Close(); // composites the open run (a change of divisor keeps the draw order)
     }
     if (!active) {
         scheduler.EndRendering();
-        const u32 d = Divisor();
         const u32 w = (state.width + d - 1) / d, h = (state.height + d - 1) / d;
         current = nullptr;
         // tlg: TLG_PARTICLES_HALF_PAIR=1: two images per size, used in turn, so a run never clears the image the
@@ -324,6 +337,7 @@ bool ParticlesHalf::Redirect(RenderState& state, std::array<float, 2>& target_sc
         target_format = format;
         target_width = state.width;
         target_height = state.height;
+        run_divisor = d;
     }
     ++draws;
     auto& out = state.color_attachments[0];
@@ -333,7 +347,7 @@ bool ParticlesHalf::Redirect(RenderState& state, std::array<float, 2>& target_sc
     out.is_clear = 0;
     state.width = u16(current->width);
     state.height = u16(current->height);
-    target_scale = {1.0f / float(Divisor()), 1.0f / float(Divisor())};
+    target_scale = {1.0f / float(d), 1.0f / float(d)};
     return true;
 }
 

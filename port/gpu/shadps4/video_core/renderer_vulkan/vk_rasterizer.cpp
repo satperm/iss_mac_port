@@ -5659,7 +5659,10 @@ bool Rasterizer::RedirectParticles(const GraphicsPipeline* pipeline, RenderState
                                  pipeline->GetStage(Shader::SwStage::Fragment).pgm_hash) &&
         cb_descs[0].first) {
         const auto& image = texture_cache.GetImage(cb_descs[0].first);
-        if (particles_half->Redirect(state, target_scale, image.backing->image.image_ci.format)) {
+        const bool additive = pipeline->GetGraphicsKey().blend_controls[0].color_dst_factor ==
+                              AmdGpu::BlendControl::BlendFactor::One;
+        if (particles_half->Redirect(state, target_scale, image.backing->image.image_ci.format,
+                                     additive)) {
             return true;
         }
     }
