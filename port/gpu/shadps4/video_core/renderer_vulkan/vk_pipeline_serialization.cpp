@@ -716,9 +716,33 @@ void RegisterShaderBinary(std::vector<u32>&& spv, u64 pgm_hash, size_t perm_idx)
                                        std::move(spv));
 }
 
+/// tlg: damaged cache records skipped this session (Serialization::CorruptData).
+static std::atomic<u32> g_tlg_corrupt_records{0};
+
+static void TlgCorruptRecord(const char* what) {
+    if (g_tlg_corrupt_records.fetch_add(1, std::memory_order_relaxed) < 8) {
+        std::printf("Pipeline cache: a damaged %s record was skipped (it is built again)\n", what);
+    }
+}
+
+static bool LoadShaderMetaUnchecked(Serialization::Archive& ar, Shader::Info& info,
+                                    std::optional<Shader::Gcn::FetchShaderData>& fetch_shader_data,
+                                    Shader::StageSpecialization& spec, size_t& perm_idx);
+
 bool LoadShaderMeta(Serialization::Archive& ar, Shader::Info& info,
                     std::optional<Shader::Gcn::FetchShaderData>& fetch_shader_data,
                     Shader::StageSpecialization& spec, size_t& perm_idx) {
+    try {
+        return LoadShaderMetaUnchecked(ar, info, fetch_shader_data, spec, perm_idx);
+    } catch (const Serialization::CorruptData&) {
+        TlgCorruptRecord("shader");
+        return false;
+    }
+}
+
+static bool LoadShaderMetaUnchecked(Serialization::Archive& ar, Shader::Info& info,
+                                    std::optional<Shader::Gcn::FetchShaderData>& fetch_shader_data,
+                                    Shader::StageSpecialization& spec, size_t& perm_idx) {
     Serialization::Reader meta{ar};
 
     u32 meta_version{};
@@ -1123,20 +1147,25 @@ void PipelineCache::WarmUp(const std::function<void(u32, u32)>& progress) {
             Serialization::Archive ar{std::move(data)};
             Serialization::Reader pldata{ar};
 
-            u32 version{};
-            pldata.Read(version);
-            if (version != Serialization::PipelineKeyVersion) {
-                return;
-            }
-
-            u32 is_compute{};
-            pldata.Read(is_compute);
-
             bool result{};
-            if (is_compute) {
-                result = LoadComputePipeline(ar);
-            } else {
-                result = LoadGraphicsPipeline(ar);
+            try {
+                u32 version{};
+                pldata.Read(version);
+                if (version != Serialization::PipelineKeyVersion) {
+                    return;
+                }
+
+                u32 is_compute{};
+                pldata.Read(is_compute);
+
+                if (is_compute) {
+                    result = LoadComputePipeline(ar);
+                } else {
+                    result = LoadGraphicsPipeline(ar);
+                }
+            } catch (const Serialization::CorruptData&) {
+                TlgCorruptRecord("pipeline");
+                return;
             }
 
             if (result) {
@@ -1311,28 +1340,33 @@ void PipelineCache::ReadWarmEntry(BackgroundWarmup& warm, std::vector<u8>&& data
     const auto skip = [&] { warm.done.fetch_add(1, std::memory_order_relaxed); };
     Serialization::Archive ar{std::move(data)};
     Serialization::Reader pldata{ar};
-    u32 version{};
-    pldata.Read(version);
-    if (version != Serialization::PipelineKeyVersion) {
-        return skip();
-    }
-    u32 is_compute{};
-    pldata.Read(is_compute);
-
     BackgroundWarmup::Entry entry{};
-    entry.compute = is_compute != 0;
     std::array<u64, MaxShaderStages> hashes{};
-    if (entry.compute) {
-        entry.compute_key.Deserialize(ar);
-        ComputePipeline::SerializationSupport sdata{};
-        sdata.Deserialize(ar);
-        hashes[0] = entry.compute_key.value;
-    } else {
-        entry.graphics_key.Deserialize(ar);
-        entry.sdata.Deserialize(ar);
-        for (u32 i = 0; i < MaxShaderStages; ++i) {
-            hashes[i] = entry.graphics_key.stage_hashes[i];
+    try {
+        u32 version{};
+        pldata.Read(version);
+        if (version != Serialization::PipelineKeyVersion) {
+            return skip();
         }
+        u32 is_compute{};
+        pldata.Read(is_compute);
+
+        entry.compute = is_compute != 0;
+        if (entry.compute) {
+            entry.compute_key.Deserialize(ar);
+            ComputePipeline::SerializationSupport sdata{};
+            sdata.Deserialize(ar);
+            hashes[0] = entry.compute_key.value;
+        } else {
+            entry.graphics_key.Deserialize(ar);
+            entry.sdata.Deserialize(ar);
+            for (u32 i = 0; i < MaxShaderStages; ++i) {
+                hashes[i] = entry.graphics_key.stage_hashes[i];
+            }
+        }
+    } catch (const Serialization::CorruptData&) {
+        TlgCorruptRecord("pipeline");
+        return skip();
     }
 
     auto& db = Storage::DataBase::Instance();
