@@ -483,7 +483,7 @@ bool Portuguese(){
     static const bool pt=[]{const char* l=std::getenv("TLG_UI_LANG");return !(l&&!std::strncmp(l,"en",2));}();
     return pt;
 }
-const wchar_t* L2(const wchar_t* en,const wchar_t* pt){return Portuguese()?pt:en;}
+const wchar_t* (const wchar_t* en){return Portuguese()?pt:en;}
 }
 
 // Before the renderer can present (v2's first-run steps: indexing and compiling the game's compute
@@ -538,16 +538,15 @@ void WindowSDL::DrawLoading(int phase,unsigned done,unsigned total){
     static unsigned eta_from=0;
     if(phase!=eta_phase){eta_phase=phase;eta_start=GetTickCount64();eta_from=done;}
     const wchar_t* title=
-        phase==5?L2(L"Indexing the game's shaders...",L"Indexando os shaders do jogo..."):
-        phase==4?L2(L"Compiling compute shaders...",L"Compilando shaders de compute..."):
-        phase==1?L2(L"Loading shader cache...",L"Carregando o cache de shaders..."):
-        phase==0?L2(L"Starting...",L"Iniciando..."):
-                 L2(L"Preparing graphics...",L"Preparando os gráficos...");
+        phase==5?(L"Indexing the game's shaders..."):
+        phase==4?(L"Compiling compute shaders..."):
+        phase==1?(L"Loading shader cache..."):
+        phase==0?(L"Starting..."):
+                 (L"Preparing graphics...");
     const bool first_run=phase==4||phase==5;
     const wchar_t* note=first_run
-        ?L2(L"Only on the first start on this computer and after updates: then the game runs without compiling shaders.",
-            L"Só na primeira abertura neste computador e depois de atualizações: depois o jogo roda sem compilar shaders.")
-        :L2(L"The first start after an update takes longer.",L"A primeira abertura depois de uma atualização demora mais.");
+        ?(L"Only on the first start on this computer and after updates: then the game runs without compiling shaders.")
+        :(L"The first start after an update takes longer.");
     Bitmap frame(w,h,PixelFormat32bppPARGB);
     {
         Graphics g(&frame);
@@ -578,7 +577,7 @@ void WindowSDL::DrawLoading(int phase,unsigned done,unsigned total){
             if(first_run&&done>eta_from&&done<total&&ms>3000){
                 const unsigned left=unsigned(double(ms)/1000.0*double(total-done)/double(done-eta_from))+1;
                 wchar_t eta[64];
-                swprintf(eta,64,L2(L"About %u:%02u left",L"Faltam cerca de %u:%02u"),left/60,left%60);
+                swprintf(eta,64,(L"About %u:%02u left"),left/60,left%60);
                 g.DrawString(eta,-1,&font,PointF(x,y),&text);
                 y+=base*1.5f;
             }

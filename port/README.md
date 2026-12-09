@@ -1,12 +1,11 @@
-# port/ — loader, runtime e núcleo de vídeo do The Last Guardian para PC
+# port/
 
-Este diretório tem o código que roda o `eboot.bin` original do TLG (PS4, CUSA03627 v1.03) no PC:
+Loader, PS4 runtime and renderer of the macOS port:
 
-- `scripts/`: preparação e link do eboot com os módulos do jogo e do console (`prepare.py`, `link_modules.py`);
-- `src/`: loader (`probe.c`) e runtime que reimplementa as bibliotecas do PS4 (`runtime_*.c`, `runtime_tlg.c`);
-- `gpu/`: tradução de GPU para Vulkan (núcleo do shadPS4, mais o overlay/menu em `gpu/shim/`);
-- `launcher/`: launcher gráfico (`tlg_launcher.py`) e núcleo de execução (`tlg_run.py`).
+- `src/`: loader (`probe.c`) and the runtime that reimplements the PS4 libraries (`runtime_*.c`);
+- `gpu/`: GPU translation to Vulkan (shadPS4 core, plus the in-game menu in `gpu/shim/`);
+- `native/`: the native arm64 translator; `host/`: the native GPU process;
+- `launcher/`: the Swift launcher; `scripts/`: game image preparation (`scripts/macos`: build and test).
 
-Documentação, status e instruções de uso estão no [README principal](../README.md).
-A origem do código (gow3_pc → bloodborne_pc, shadPS4) e a licença (GPL-2.0-or-later) estão em
-[UPSTREAM.md](UPSTREAM.md) e [LICENSE](LICENSE).
+Usage and status: the [main README](../README.md). Code origin and license (GPL-2.0-or-later):
+[UPSTREAM.md](UPSTREAM.md) and [LICENSE](LICENSE).
