@@ -1,4 +1,4 @@
-# Arquivos do jogo (copyright da the publisher/genDESIGN): NUNCA versionar
+# Game files (copyright of the publisher/genDESIGN): NEVER commit
 /dump/
 *.psarc
 *.bin
@@ -12,10 +12,10 @@
 !port/tests/data/red_zone_image.bin
 !port/tests/data/red_zone_table.bin
 
-# Ferramentas de terceiros (Ghidra, JDK, GhidraOrbis): instaladas localmente
+# Third-party tools (Ghidra, JDK, GhidraOrbis): installed locally
 /tools/
 
-# Saída bruta de descompilação (código derivado do jogo) e caches do REA/Ghidra
+# Raw decompiler output (derived from game code) and REA/Ghidra caches
 analysis/raw/
 analysis/*.c
 *.rea-snapshot
@@ -27,7 +27,7 @@ __pycache__/
 *.pyc
 .DS_Store
 
-# Saídas de build do port e dados locais do jogo preparados
+# Port build outputs and locally prepared game data
 port/out/
 port/pgo/
 port/user/

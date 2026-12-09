@@ -1,9 +1,6 @@
 # renderer v2 (experimental)
 
-**pt-BR** — Um renderer alternativo (origem abaixo), rodando no Linux sobre o runtime deste port. A interface
-que o jogador vê (FPS, menu Insert, "Compilando shaders", diálogos de save) é a deste port.
-
-**en-US** — An alternative renderer (origin below), running on Linux on this port's runtime. What the player
+An alternative renderer (origin below), running on Linux on this port's runtime. What the player
 sees (FPS counter, Insert menu, "Compiling shaders", save dialogs) is this port's own.
 
 ## Origin and credit
@@ -66,7 +63,6 @@ runtime's heap C (0x1068000000 instead of 0x200000000, same offset).
 
 Not yet: mouse capture, the renderer's ImGui still composes the game image, native passes on NVIDIA.
 
-## Versões suportadas / Supported versions
+## Supported versions
 
-- **pt-BR:** os endereços do renderer v2 (ganchos, contador de pausa, vtables) são do eboot **CUSA00223 (EUA) com o update 1.07** (sha256 `45b7cc97…07ee5`). O log mostra `V2_EBOOT us_1_07=1`. Com outro eboot (base 1.00, outra região) o guarda de pausa se desliga (`V2_SITE pause_counter not found`) e os ganchos recusam pelo prólogo, em vez de ler lixo.
-- **en-US:** renderer v2 addresses (hooks, pause counter, vtables) belong to the **CUSA00223 (US) update 1.07** eboot (sha256 `45b7cc97…07ee5`). The log prints `V2_EBOOT us_1_07=1`. With another eboot (base 1.00, other region) the pause guard turns off (`V2_SITE pause_counter not found`) and the hooks refuse on their prologue check instead of reading garbage.
+- Renderer v2 addresses (hooks, pause counter, vtables) belong to the **CUSA00223 (US) update 1.07** eboot (sha256 `45b7cc97…07ee5`). The log prints `V2_EBOOT us_1_07=1`. With another eboot (base 1.00, other region) the pause guard turns off (`V2_SITE pause_counter not found`) and the hooks refuse on their prologue check instead of reading garbage.

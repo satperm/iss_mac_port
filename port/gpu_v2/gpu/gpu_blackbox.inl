@@ -182,9 +182,9 @@ std::string ImagesOf(const Context& c, double recorded_at, bool& freed) {
         // deleted BEFORE means the command uses freed memory.
         if (at >= 0.0 && at < recorded_at) freed = true;
         if (at >= 0.0)
-            std::snprintf(item, sizeof(item), " %s uid %llu@%llx [APAGADA %.3f s, %s do comando]",
+            std::snprintf(item, sizeof(item), " %s uid %llu@%llx [DELETED %.3f s, %s the command]",
                           what, (unsigned long long)uid, (unsigned long long)address, at,
-                          at < recorded_at ? "ANTES" : "depois");
+                          at < recorded_at ? "BEFORE" : "after");
         else
             std::snprintf(item, sizeof(item), " %s uid %llu@%llx", what, (unsigned long long)uid,
                           (unsigned long long)address);
@@ -218,25 +218,25 @@ u32 SlotOf(const void* owner) {
 
 const char* KindText(Kind kind) {
     switch (kind) {
-    case Kind::Draw: return "desenho";
-    case Kind::DrawIndexed: return "desenho indexado";
-    case Kind::DrawIndirect: return "desenho INDIRETO";
-    case Kind::DrawIndexedIndirect: return "desenho indexado INDIRETO";
+    case Kind::Draw: return "draw";
+    case Kind::DrawIndexed: return "indexed draw";
+    case Kind::DrawIndirect: return "INDIRECT draw";
+    case Kind::DrawIndexedIndirect: return "indexed INDIRECT draw";
     case Kind::Dispatch: return "dispatch (compute)";
-    case Kind::DispatchIndirect: return "dispatch INDIRETO (compute)";
-    case Kind::Detile: return "detile de imagem";
-    case Kind::Tile: return "tile de imagem";
-    case Kind::NativeSegment: return "SEGMENTO NATIVO";
-    case Kind::NativeDraw: return "desenho nativo";
+    case Kind::DispatchIndirect: return "INDIRECT dispatch (compute)";
+    case Kind::Detile: return "image detile";
+    case Kind::Tile: return "image tile";
+    case Kind::NativeSegment: return "NATIVE SEGMENT";
+    case Kind::NativeDraw: return "native draw";
     }
     return "?";
 }
 
 const char* PathText(u32 path) {
     switch (path) {
-    case 0: return "CP (caminho original)";
-    case 1: return "NATIVO (segmento v1)";
-    case 2: return "NATIVO (desenho do segmento)";
+    case 0: return "CP (original path)";
+    case 1: return "NATIVE (segment v1)";
+    case 2: return "NATIVE (segment draw)";
     }
     return "?";
 }
@@ -254,7 +254,7 @@ std::string Targets(const Context& c) {
         std::snprintf(item, sizeof(item), " db=%llx", (unsigned long long)c.depth);
         out += item;
     }
-    return out.empty() ? " (sem alvos)" : out;
+    return out.empty() ? " (no targets)" : out;
 }
 
 std::string Describe(const Entry& e, const Context& c) {
@@ -262,17 +262,17 @@ std::string Describe(const Entry& e, const Context& c) {
     switch (e.kind) {
     case Kind::Dispatch:
     case Kind::DispatchIndirect:
-        std::snprintf(text, sizeof(text), "%s cs %llx grupos %ux%ux%u args %llx", KindText(e.kind),
+        std::snprintf(text, sizeof(text), "%s cs %llx groups %ux%ux%u args %llx", KindText(e.kind),
                       (unsigned long long)e.hashes[0], e.dims[0], e.dims[1], e.dims[2],
                       (unsigned long long)e.address);
         return text;
     case Kind::Detile:
     case Kind::Tile:
-        std::snprintf(text, sizeof(text), "%s %ux%ux%u em %llx", KindText(e.kind), e.dims[0],
+        std::snprintf(text, sizeof(text), "%s %ux%ux%u at %llx", KindText(e.kind), e.dims[0],
                       e.dims[1], e.dims[2], (unsigned long long)e.address);
         return text;
     case Kind::NativeSegment:
-        std::snprintf(text, sizeof(text), "%s id %llu com %u desenhos, area %ux%u%s",
+        std::snprintf(text, sizeof(text), "%s id %llu with %u draws, area %ux%u%s",
                       KindText(e.kind), (unsigned long long)e.address, e.count, e.dims[0], e.dims[1],
                       Targets(c).c_str());
         return text;
@@ -333,9 +333,9 @@ void Dump(const char* reason, const char* file_stem) {
         text += line;
         text += '\n';
     };
-    add("CAIXA-PRETA DA GPU: %s", reason);
-    add("hora %s | %.2f s desde o inicio do jogo | pause: %s", WallClock().c_str(), now,
-        paused ? "SIM (nativo desligado)" : "nao");
+    add("GPU BLACK BOX: %s", reason);
+    add("time %s | %.2f s since game start | pause: %s", WallClock().c_str(), now,
+        paused ? "YES (native off)" : "no");
     json += "{\"reason\":\"" + JsonText(reason) + "\",\"wall\":\"" + WallClock() + "\"";
     std::snprintf(line, sizeof(line), ",\"time\":%.3f,\"paused\":%s,\"queues\":[", now,
                   paused ? "true" : "false");
@@ -345,7 +345,7 @@ void Dump(const char* reason, const char* file_stem) {
     std::vector<std::pair<u32, u64>> culprits; // slot, first seq in flight
     bool first_queue = true;
     add("");
-    add("== Filas (marcadores: iniciado / concluido / enviado) ==");
+    add("== Queues (markers: started / completed / submitted) ==");
     for (u32 s = 0; s < NativeSlot; ++s) {
         const void* owner = g_owner[s].load(std::memory_order_relaxed);
         if (!owner) continue;
@@ -354,9 +354,9 @@ void Dump(const char* reason, const char* file_stem) {
         const u64 done = Widen(g_marks.mapped[s * 2 + 1]);
         const u64 submitted = g_submitted[s].load(std::memory_order_relaxed);
         const bool stuck = submitted > done;
-        add("fila %u (%s): iniciado #%llu, concluido ate #%llu, enviado ate #%llu%s", s,
+        add("queue %u (%s): started #%llu, completed up to #%llu, submitted up to #%llu%s", s,
             name ? name : "?", (unsigned long long)started, (unsigned long long)done,
-            (unsigned long long)submitted, stuck ? "  <-- TRABALHO PENDENTE" : "");
+            (unsigned long long)submitted, stuck ? "  <-- WORK PENDING" : "");
         std::snprintf(line, sizeof(line),
                       "%s{\"slot\":%u,\"name\":\"%s\",\"started\":%llu,\"done\":%llu,\"submitted\":%llu}",
                       first_queue ? "" : ",", s, name ? name : "?", (unsigned long long)started,
@@ -372,7 +372,7 @@ void Dump(const char* reason, const char* file_stem) {
     for (const auto& [slot, done] : culprits) {
         const u64 started = Widen(g_marks.mapped[slot * 2]);
         add("");
-        add("== PROVAVEL CULPADO na fila %u: comandos #%llu..#%llu em andamento ==", slot,
+        add("== LIKELY CULPRIT in queue %u: commands #%llu..#%llu in flight ==", slot,
             (unsigned long long)done, (unsigned long long)std::max(done, started));
         for (u64 seq = done; seq <= std::max(done, started) && seq < done + 16; ++seq) {
             const Item* it = ItemAt(seq);
@@ -382,8 +382,8 @@ void Dump(const char* reason, const char* file_stem) {
                 it->paused ? " (no pause)" : "", Describe(it->entry, it->ctx).c_str());
             bool freed = false;
             const std::string images = ImagesOf(it->ctx, it->time, freed);
-            add("   imagens:%s", images.empty() ? " (nenhuma registrada)" : images.c_str());
-            if (freed) add("   !!! USA IMAGEM APAGADA PELO CACHE (memoria liberada): provavel page fault");
+            add("   images:%s", images.empty() ? " (none recorded)" : images.c_str());
+            if (freed) add("   !!! USES AN IMAGE DELETED BY THE CACHE (memory freed): probable page fault");
             std::snprintf(line, sizeof(line),
                           "%s{\"slot\":%u,\"seq\":%llu,\"tick\":%llu,\"path\":%u,\"kind\":%u,"
                           "\"vs\":\"%llx\",\"ps\":\"%llx\",\"count\":%u,\"args\":\"%llx\","
@@ -402,7 +402,7 @@ void Dump(const char* reason, const char* file_stem) {
             first_culprit = false;
             if (it->entry.kind == Kind::NativeSegment) {
                 const u32 segment = u32(it->entry.address);
-                add("   dentro do segmento %u: marcador nativo iniciado %u.%u, concluido %u.%u",
+                add("   inside segment %u: native marker started %u.%u, completed %u.%u",
                     segment, native_value >> 12, native_value & 0xFFF, native_done >> 12,
                     native_done & 0xFFF);
                 const u64 last = g_native_next.load(std::memory_order_relaxed);
@@ -410,13 +410,13 @@ void Dump(const char* reason, const char* file_stem) {
                     const NativeItem& ni = g_native[n & (NativeRing - 1)];
                     if ((ni.key >> 12) != (segment & 0xFFFFF)) continue;
                     const bool flight = ni.key == native_value || ni.key == native_done;
-                    add("   %s desenho %u: %s", flight ? ">>" : "  ", ni.key & 0xFFF,
+                    add("   %s draw %u: %s", flight ? ">>" : "  ", ni.key & 0xFFF,
                         Describe(ni.entry, ni.ctx).c_str());
                 }
             }
         }
         add("");
-        add("-- os 40 comandos anteriores na fila %u --", slot);
+        add("-- the 40 previous commands in queue %u --", slot);
         int freed_before = 0;
         for (u64 seq = done > 40 ? done - 40 : 1; seq < done; ++seq) {
             const Item* it = ItemAt(seq);
@@ -427,21 +427,21 @@ void Dump(const char* reason, const char* file_stem) {
             add("   #%llu tick %llu [%s]%s %s%s", (unsigned long long)seq,
                 (unsigned long long)it->entry.tick, PathText(it->ctx.path),
                 it->paused ? " (no pause)" : "", Describe(it->entry, it->ctx).c_str(),
-                freed ? "  !!! usa imagem apagada" : "");
-            if (freed) add("      imagens:%s", images.c_str());
+                freed ? "  !!! uses deleted image" : "");
+            if (freed) add("      images:%s", images.c_str());
         }
-        add("checagem de memoria liberada: %d dos 40 comandos anteriores usam imagem apagada",
+        add("freed-memory check: %d of the 40 previous commands use a deleted image",
             freed_before);
     }
-    if (culprits.empty()) add("(nenhuma fila com trabalho pendente marcado: o travamento pode ser fora dos comandos marcados)");
+    if (culprits.empty()) add("(no queue marked with pending work: the hang may be outside the marked commands)");
 
     // The diary, by category (newest last): pause and others, compiles, images.
     json += "],\"events\":[";
     Ev* events = Events();
     const u64 last = g_event_next.load(std::memory_order_relaxed);
     bool first_event = true;
-    static constexpr const char* titles[] = {"pause e outros", "compilacoes de shader/pipeline",
-                                             "imagens criadas (+) e apagadas (-)"};
+    static constexpr const char* titles[] = {"pause and others", "shader/pipeline compiles",
+                                             "images created (+) and deleted (-)"};
     static constexpr u64 limits[] = {60, 40, 120};
     const u64 oldest = last > EventRing ? last - EventRing : 0;
     for (int cat = 0; cat < 3; ++cat) {
@@ -452,7 +452,7 @@ void Dump(const char* reason, const char* file_stem) {
             picked.push_back(n - 1);
         }
         add("");
-        add("== Diario: %s (s desde o inicio; entre parenteses, quanto antes do relatorio) ==",
+        add("== Diary: %s (s since start; in parentheses, how long before the report) ==",
             titles[cat]);
         for (auto it = picked.rbegin(); it != picked.rend(); ++it) {
             const Ev& ev = events[*it & (EventRing - 1)];
@@ -502,7 +502,7 @@ void Watch() {
         const double now = Now();
         if (!tested && now - first >= test_at) {
             tested = true;
-            Dump("TESTE: retrato da caixa-preta (sem travamento)", "gpu-blackbox-test");
+            Dump("TEST: GPU black box snapshot (no hang)", "gpu-blackbox-test");
         }
         for (u32 s = 0; s < NativeSlot; ++s) {
             if (!g_owner[s].load(std::memory_order_relaxed)) continue;
@@ -519,7 +519,7 @@ void Watch() {
             if (n > 5) continue;
             char stem[32];
             std::snprintf(stem, sizeof(stem), "gpu-stall-%d", n);
-            Dump("GPU parada ha mais de 1 s (antes do reset do driver)", stem);
+            Dump("GPU stalled for more than 1 s (before the driver reset)", stem);
         }
     }
 }
@@ -604,7 +604,7 @@ void BlackboxCrash(const char* where) {
     std::call_once(box::g_crash_once, [where] {
         box::g_crashed.store(true);
         char reason[128];
-        std::snprintf(reason, sizeof(reason), "DEVICE LOST (GPU travou, driver resetou) em %s", where);
+        std::snprintf(reason, sizeof(reason), "DEVICE LOST (GPU hung, driver reset) in %s", where);
         box::Dump(reason, "gpu-crash");
         // The device is lost: end the process now (no assert dialog, no more submissions to a
         // resetting driver, which can cascade into resets that need a reboot).

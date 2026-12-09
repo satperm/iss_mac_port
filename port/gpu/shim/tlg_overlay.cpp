@@ -364,16 +364,6 @@ const char* UpscalerLabel(int upscaler) {
 }
 
 
-// tlg: menu language: English, Portuguese only with TLG_UI_LANG=pt_BR (the macOS port does not
-// follow the system locale).
-bool UiPortuguese() {
-    static const bool pt = [] {
-        const char* v = std::getenv("TLG_UI_LANG");
-        return v && v[0] == 'p' && v[1] == 't';
-    }();
-    return pt;
-}
-const char* TL(const char* en, const char* pt) { return UiPortuguese() ? pt : en; }
 const Vulkan::Instance* overlay_instance = nullptr; // for the overlay's measurements
 
 // The performance overlay's text with the current settings (also the menu's preview).
@@ -401,21 +391,21 @@ void DisplayModeRow() {
 #ifdef TLG_RENDERER_V2
     static const char* const modes[] = {"Windowed", "Borderless window", "Fullscreen (borderless)"};
 #else
-    static const char* const modes[] = {TL("Windowed", "Janela"), TL("Borderless window", "Janela sem borda"), TL("Fullscreen", "Tela cheia")};
+    static const char* const modes[] = {"Windowed", "Borderless window", "Fullscreen"};
 #endif
-    ChoiceRow(TL("Display mode", "Modo de exibição"), s.display_mode, G::DisplayModeCount == 3 ? modes : G::DisplayModeNames.data(),
-              nullptr, G::DisplayModeCount, TL("Windowed, borderless or experimental exclusive fullscreen.", "Janela, tela cheia sem borda ou exclusiva experimental."));
+    ChoiceRow("Display mode", s.display_mode, G::DisplayModeCount == 3 ? modes : G::DisplayModeNames.data(),
+              nullptr, G::DisplayModeCount, "Windowed, borderless or experimental exclusive fullscreen.");
 }
 
 void ImageTab() {
     namespace G = TlgGraphics;
     auto& s = TlgSettings::Get();
-    ImGui::SeparatorText(TL("Display", "Tela"));
+    ImGui::SeparatorText("Display");
     if (BeginRows("##display")) {
-        static const char* const modes[] = {TL("Windowed", "Janela"), TL("Borderless window", "Janela sem borda"), TL("Fullscreen", "Tela cheia")};
-        ChoiceRow(TL("Display mode", "Modo de exibição"), s.display_mode, G::DisplayModeCount == 3 ? modes : G::DisplayModeNames.data(),
-                  nullptr, G::DisplayModeCount, TL("Windowed, borderless window or exclusive fullscreen.", "Janela, janela sem borda ou tela cheia exclusiva."));
-        CheckRow("VSync", s.vsync, TL("Waits for the monitor: no tearing, a little more input delay.", "Espera o monitor: sem tearing, um pouco mais de atraso de entrada."));
+        static const char* const modes[] = {"Windowed", "Borderless window", "Fullscreen"};
+        ChoiceRow("Display mode", s.display_mode, G::DisplayModeCount == 3 ? modes : G::DisplayModeNames.data(),
+                  nullptr, G::DisplayModeCount, "Windowed, borderless window or exclusive fullscreen.");
+        CheckRow("VSync", s.vsync, "Waits for the monitor: no tearing, a little more input delay.");
         ImGui::EndTable();
     }
     const int iw = s.image_width, ih = s.image_height, ww = s.window_width, wh = s.window_height;
@@ -424,84 +414,66 @@ void ImageTab() {
     const bool rcas_blocked = s.rcas && !s.rcas_applied;
     // tlg: only spatial filters on the final image. The temporal upscalers (FSR 3/4, TAA, DLSS) were
     // built for GoW3's pipeline and make TLG's image shake, so they are not offered here.
-    ImGui::SeparatorText(TL("Scaling and sharpening", "Escala e nitidez"));
+    ImGui::SeparatorText("Scaling and sharpening");
     if (BeginRows("##scaling")) {
-        CheckRow(TL("Upscale with FSR 1", "Ampliar com FSR 1"), s.fsr1,
-                 TL("Enlarges the game image when it is smaller than the window (spatial filter, no shimmer).", "Amplia a imagem do jogo quando ela é menor que a janela (filtro espacial, sem tremor)."));
+        CheckRow("Upscale with FSR 1", s.fsr1,
+                 "Enlarges the game image when it is smaller than the window (spatial filter, no shimmer).");
         ImGui::BeginDisabled(rcas_blocked);
-        CheckRow(TL("Sharpening (RCAS)", "Nitidez (RCAS)"), s.rcas,
-                 rcas_blocked && downscaling ? TL("No effect: the game's image is larger than the window.", "Sem efeito: a imagem do jogo é maior que a janela.")
-                 : rcas_blocked              ? TL("Needs FSR 1: the game's image is smaller than the window.", "Precisa do FSR 1: a imagem do jogo é menor que a janela.")
-                                             : TL("Sharpens the final image.", "Deixa a imagem final mais nítida."));
+        CheckRow("Sharpening (RCAS)", s.rcas,
+                 rcas_blocked && downscaling ? "No effect: the game's image is larger than the window."
+                 : rcas_blocked              ? "Needs FSR 1: the game's image is smaller than the window."
+                                             : "Sharpens the final image.");
         ImGui::EndDisabled();
         ImGui::BeginDisabled(!s.rcas || rcas_blocked);
-        SliderRow(TL("Sharpening strength", "Intensidade da nitidez"), s.rcas_strength, 0, 100, "%d%%", TL("How strong the sharpening is.", "Quão forte é a nitidez."));
+        SliderRow("Sharpening strength", s.rcas_strength, 0, 100, "%d%%", "How strong the sharpening is.");
         ImGui::EndDisabled();
         ImGui::EndTable();
     }
-    ImGui::SeparatorText(TL("Draw distance and detail", "Distância de visão e detalhe"));
+    ImGui::SeparatorText("Draw distance and detail");
     if (BeginRows("##view")) {
         ImGui::BeginDisabled(!s.view_supported);
-        FloatRow(TL("LOD distance", "Distância do LOD"), s.lod_scale, 0.25f, 4.0f, "%.2fx",
-                 s.view_supported ? TL("How far objects keep their detailed models (every LOD band). Above 1x costs CPU and GPU; "
-                                       "the game still lowers it on its own in heavy scenes.",
-                                       "Até onde os objetos mantêm os modelos detalhados (todas as faixas de LOD). Acima de 1x pesa na CPU e na GPU; "
-                                       "o jogo ainda reduz sozinho em cenas pesadas.")
-                                  : TL(Unsupported, "Indisponível: versão do jogo ou assinatura do código diferente."));
-        FloatRow(TL("Regions' LOD_ADJUST", "LOD_ADJUST das regiões"), s.region_lod, 0.0f, 1.0f, "%.2f",
-                 TL("How much the map regions' own LOD changes count: 1 as in the game, 0 ignored.",
-                    "Quanto contam as mudanças de LOD das regiões do mapa: 1 como no jogo, 0 ignoradas."));
-        FloatRow(TL("Regions' FADE_DISTANCE", "FADE_DISTANCE das regiões"), s.region_fade, 0.25f, 4.0f, "%.2fx",
-                 TL("Distance over which a region's lighting, haze and LOD settings blend in (multiplier).",
-                    "Distância em que a luz, a névoa e o LOD de uma região se misturam ao entrar nela (multiplicador)."));
-        FloatRow(TL("Near clip (NEAR_CLIP)", "Plano próximo (NEAR_CLIP)"), s.near_clip, 1.0f, 100.0f, "%.1f",
-                 TL("Default near plane of the cameras (the game uses 10). Lower shows objects closer to the camera, "
-                    "higher reduces depth flicker far away. Applies to the next camera (load, cutscene).",
-                    "Plano próximo padrão das câmeras (o jogo usa 10). Menor mostra objetos mais perto da câmera, "
-                    "maior reduz o tremido de profundidade ao longe. Vale na próxima câmera (carregamento, cena)."));
-        FloatRow(TL("Far clip (FAR_CLIP)", "Plano distante (FAR_CLIP)"), s.far_clip, 1000.0f, 1.0e7f, "%.0f",
-                 TL("Default far plane of the cameras (the game uses 10000000, unlimited). Lower cuts the view; "
+        FloatRow("LOD distance", s.lod_scale, 0.25f, 4.0f, "%.2fx",
+                 s.view_supported ? "How far objects keep their detailed models (every LOD band). Above 1x costs CPU and GPU; "
+                                       "the game still lowers it on its own in heavy scenes."
+                                  : Unsupported);
+        FloatRow("Regions' LOD_ADJUST", s.region_lod, 0.0f, 1.0f, "%.2f",
+                 "How much the map regions' own LOD changes count: 1 as in the game, 0 ignored.");
+        FloatRow("Regions' FADE_DISTANCE", s.region_fade, 0.25f, 4.0f, "%.2fx",
+                 "Distance over which a region's lighting, haze and LOD settings blend in (multiplier).");
+        FloatRow("Near clip (NEAR_CLIP)", s.near_clip, 1.0f, 100.0f, "%.1f",
+                 "Default near plane of the cameras (the game uses 10). Lower shows objects closer to the camera, "
+                    "higher reduces depth flicker far away. Applies to the next camera (load, cutscene).");
+        FloatRow("Far clip (FAR_CLIP)", s.far_clip, 1000.0f, 1.0e7f, "%.0f",
+                 "Default far plane of the cameras (the game uses 10000000, unlimited). Lower cuts the view; "
                     "applies to the next camera.",
-                    "Plano distante padrão das câmeras (o jogo usa 10000000, sem limite). Menor corta a visão; "
-                    "vale na próxima câmera."),
                  ImGuiSliderFlags_Logarithmic);
-        static const char* const cull_labels[] = {TL("The game's own", "Do jogo"), TL("Never drop objects", "Nunca descartar objetos"),
-                                                  TL("Performance (drop from level 11)", "Desempenho (descarta a partir do nível 11)")};
-        ChoiceRow(TL("Dynamic quality: dropped objects", "Qualidade dinâmica: objetos descartados"), s.dyn_cull, cull_labels, nullptr, 3,
-                  s.view_supported ? TL("In heavy scenes the game raises a quality level on its own and, at levels 15 to 20, skips a share of "
-                                        "objects and particles at random. Performance starts skipping earlier: smoother, less detail.",
-                                        "Em cenas pesadas o jogo sobe um nível de qualidade sozinho e, nos níveis 15 a 20, pula uma parte dos "
-                                        "objetos e partículas ao acaso. Desempenho começa a pular antes: mais fluido, menos detalhe.")
-                                   : TL(Unsupported, "Indisponível: versão do jogo ou assinatura do código diferente."));
-        static const char* const target_labels[] = {TL("Off", "Desligado"), "30 FPS", "45 FPS", "60 FPS"};
+        static const char* const cull_labels[] = {"The game's own", "Never drop objects",
+                                                  "Performance (drop from level 11)"};
+        ChoiceRow("Dynamic quality: dropped objects", s.dyn_cull, cull_labels, nullptr, 3,
+                  s.view_supported ? "In heavy scenes the game raises a quality level on its own and, at levels 15 to 20, skips a share of "
+                                        "objects and particles at random. Performance starts skipping earlier: smoother, less detail."
+                                   : Unsupported);
+        static const char* const target_labels[] = {"Off", "30 FPS", "45 FPS", "60 FPS"};
         static const int target_values[] = {0, 30, 45, 60};
-        ChoiceRow(TL("Automatic quality: target frame rate", "Qualidade automática: taxa de quadros alvo"), s.quality_target_fps,
+        ChoiceRow("Automatic quality: target frame rate", s.quality_target_fps,
                   target_labels, target_values, 4,
-                  s.view_supported ? TL("Raises the minimum quality level while the frame rate stays under the target and gives it back when "
-                                        "there is room to spare (menus and loading are ignored). The minimum below still applies.",
-                                        "Sobe o nível mínimo de qualidade enquanto a taxa de quadros fica abaixo do alvo e devolve quando "
-                                        "há folga (menus e carregamentos são ignorados). O mínimo abaixo continua valendo.")
-                                   : TL(Unsupported, "Indisponível: versão do jogo ou assinatura do código diferente."));
-        SliderRow(TL("Minimum dynamic quality level", "Nível mínimo da qualidade dinâmica"), s.quality_floor, 0, TlgQuality::MaxLevel, "%d",
-                  s.view_supported ? TL("The game steps its quality level (0 best, 20 lowest: shorter LOD, fewer shadow cascades, fewer "
+                  s.view_supported ? "Raises the minimum quality level while the frame rate stays under the target and gives it back when "
+                                        "there is room to spare (menus and loading are ignored). The minimum below still applies."
+                                   : Unsupported);
+        SliderRow("Minimum dynamic quality level", s.quality_floor, 0, TlgQuality::MaxLevel, "%d",
+                  s.view_supported ? "The game steps its quality level (0 best, 20 lowest: shorter LOD, fewer shadow cascades, fewer "
                                         "objects) up in heavy scenes and back down in light ones. Raising the minimum keeps the "
-                                        "lighter levels: more FPS on weak hardware, less detail.",
-                                        "O jogo sobe o nível de qualidade (0 melhor, 20 mais baixo: LOD mais curto, menos cascatas de sombra, "
-                                        "menos objetos) em cenas pesadas e desce nas leves. Subir o mínimo mantém os níveis mais leves: "
-                                        "mais FPS em máquina fraca, menos detalhe.")
-                                   : TL(Unsupported, "Indisponível: versão do jogo ou assinatura do código diferente."));
-        SliderRow(TL("Draw list budget (next start)", "Orçamento das listas de draw (próximo início)"), s.draw_budget, 10, 100, "%d%%",
-                  TL("Share of the game's 24 MB / 10 MB frame command lists. Lower makes the game cut LOD, shadows and detail sooner "
-                     "in heavy scenes. Read at start: set it in the launcher or in tlg.ini and restart.",
-                     "Parte das listas de comandos de 24 MB / 10 MB do quadro. Menor faz o jogo reduzir LOD, sombras e detalhe mais cedo "
-                     "em cenas pesadas. Lido na partida: ajuste no launcher ou no tlg.ini e reinicie."));
+                                        "lighter levels: more FPS on weak hardware, less detail."
+                                   : Unsupported);
+        SliderRow("Draw list budget (next start)", s.draw_budget, 10, 100, "%d%%",
+                  "Share of the game's 24 MB / 10 MB frame command lists. Lower makes the game cut LOD, shadows and detail sooner "
+                     "in heavy scenes. Read at start: set it in the launcher or in tlg.ini and restart.");
         ImGui::EndDisabled();
-        FloatRow(TL("Texture LOD bias (MipLodBias)", "Bias de LOD das texturas (MipLodBias)"), s.mip_lod_bias, -3.0f, 3.0f,
+        FloatRow("Texture LOD bias (MipLodBias)", s.mip_lod_bias, -3.0f, 3.0f,
                  "%+.2f",
-                 TL("Negative: sharper textures at a distance (more shimmer, a little more GPU). Positive: blurrier.",
-                    "Negativo: texturas mais nítidas ao longe (mais cintilação, um pouco mais de GPU). Positivo: mais borradas."));
-        Row(TL("Restore the game's values", "Voltar aos valores do jogo"));
-        if (ImGui::SmallButton(TL("Restore", "Restaurar"))) {
+                 "Negative: sharper textures at a distance (more shimmer, a little more GPU). Positive: blurrier.");
+        Row("Restore the game's values");
+        if (ImGui::SmallButton("Restore")) {
             s.lod_scale = 1.0f;
             s.region_lod = 1.0f;
             s.region_fade = 1.0f;
@@ -519,15 +491,15 @@ void ImageTab() {
         ImGui::PopID();
         ImGui::EndTable();
     }
-    ImGui::SeparatorText(TL("Information", "Informações"));
+    ImGui::SeparatorText("Information");
     if (BeginRows("##image_info")) {
         char text[96];
         std::snprintf(text, sizeof(text), "%d x %d", iw, ih);
-        InfoRow(TL("Game image", "Imagem do jogo"), text);
+        InfoRow("Game image", text);
         std::snprintf(text, sizeof(text), "%d x %d", ww, wh);
-        InfoRow(TL("Windowed", "Janela"), text);
-        InfoRow("FSR 1", !s.fsr1 ? TL("off", "desligado") : upscaling ? TL("active", "ativo") : TL("no effect (image not smaller than window)", "sem efeito (imagem não é menor que a janela)"));
-        InfoRow(TL("Sharpening", "Nitidez"), s.rcas_applied ? TL("applied", "aplicada") : TL("not applied", "não aplicada"));
+        InfoRow("Windowed", text);
+        InfoRow("FSR 1", !s.fsr1 ? "off" : upscaling ? "active" : "no effect (image not smaller than window)");
+        InfoRow("Sharpening", s.rcas_applied ? "applied" : "not applied");
         ImGui::EndTable();
     }
 }
@@ -536,33 +508,33 @@ void FixesSection();
 
 void PerformanceTab() {
     if (TlgPerf::Enabled()) {
-        ImGui::SeparatorText(TL("Performance capture", "Captura de desempenho"));
+        ImGui::SeparatorText("Performance capture");
         static int category = 0;
-        const char* labels[] = {TL("Absorb smoke", "Absorver fumaça"), TL("Use power", "Usar poder"),
-                                TL("Movement", "Movimentação"), TL("Other", "Outro")};
-        ImGui::Combo(TL("Event", "Evento"), &category, labels, 4);
-        if (ImGui::Button(TL("Mark performance event", "Marcar evento de desempenho"))) {
+        const char* labels[] = {"Absorb smoke", "Use power",
+                                "Movement", "Other"};
+        ImGui::Combo("Event", &category, labels, 4);
+        if (ImGui::Button("Mark performance event")) {
             const bool accepted = TlgPerf::Mark(static_cast<unsigned>(category + 1));
-            TlgOverlay::Notice(accepted ? TL("Event marked", "Evento marcado") :
-                                          TL("Capture queue full", "Fila de captura cheia"), 2.0f);
+            TlgOverlay::Notice(accepted ? "Event marked" :
+                                          "Capture queue full", 2.0f);
         }
     }
     namespace G = TlgGraphics;
     auto& s = TlgSettings::Get();
     // tlg: GoW3's render-resolution and engine-frame-rate patches and the readback shortcuts are not
     // offered: they do not apply to TLG, and the readback ones crash it (it needs precise readbacks).
-    ImGui::SeparatorText(TL("Live", "Em tempo real"));
+    ImGui::SeparatorText("Live");
     if (BeginRows("##live")) {
-        static const char* const fps_labels[] = {"30", "60", "120", "240", TL("Unlimited", "Sem limite")};
+        static const char* const fps_labels[] = {"30", "60", "120", "240", "Unlimited"};
         static_assert(sizeof(fps_labels) / sizeof(fps_labels[0]) == G::FpsLimits.size(),
                       "Every FPS limit must have a matching dropdown label");
-        ChoiceRow(TL("Frame rate limit", "Limite de FPS"), s.fps_limit, fps_labels, G::FpsLimits.data(), int(G::FpsLimits.size()),
-                  TL("Caps the presented frames. The game runs at 30 FPS (as on PS4).", "Limita os quadros apresentados. O jogo roda a 30 FPS (como no PS4)."));
-        static const char* const queued_labels[] = {TL("1 (lowest latency)", "1 (menor atraso)"), "2", TL("Unlimited", "Sem limite")};
-        ChoiceRow(TL("Frames queued", "Quadros na fila"), s.frames_queued, queued_labels, G::FramesQueued.data(),
-                  int(G::FramesQueued.size()), TL("More frames queued: steadier FPS, slower response to input.", "Mais quadros na fila: FPS mais estável, resposta mais lenta."));
-        CheckRow(TL("Compile new shaders in the background", "Compilar shaders novos em segundo plano"), s.async_shaders,
-                 TL("Fewer stutters in new areas; an object or effect may appear a moment later.", "Menos engasgos em áreas novas; um objeto ou efeito pode aparecer um instante depois."));
+        ChoiceRow("Frame rate limit", s.fps_limit, fps_labels, G::FpsLimits.data(), int(G::FpsLimits.size()),
+                  "Caps the presented frames. The game runs at 30 FPS (as on PS4).");
+        static const char* const queued_labels[] = {"1 (lowest latency)", "2", "Unlimited"};
+        ChoiceRow("Frames queued", s.frames_queued, queued_labels, G::FramesQueued.data(),
+                  int(G::FramesQueued.size()), "More frames queued: steadier FPS, slower response to input.");
+        CheckRow("Compile new shaders in the background", s.async_shaders,
+                 "Fewer stutters in new areas; an object or effect may appear a moment later.");
         ImGui::EndTable();
     }
     FixesSection();
@@ -576,17 +548,15 @@ void PerformanceTab() {
 #ifdef TLG_RENDERER_V2
 // Renderer v2 has its own fixes and switches (ISS_* variables): none of this port's.
 void FixesSection() {
-    ImGui::SeparatorText(TL("Fixes", "Correções"));
-    ImGui::TextDisabled("%s", TL("This build uses renderer v2: its own fixes apply.",
-                                 "Esta versão usa o renderer v2: valem as correções dele."));
+    ImGui::SeparatorText("Fixes");
+    ImGui::TextDisabled("%s", "This build uses renderer v2: its own fixes apply.");
 }
 #else
 void FixesSection() {
     namespace B = Common::Backports;
     auto& s = TlgSettings::Get();
-    ImGui::SeparatorText(TL("Fixes", "Correções"));
-    ImGui::TextDisabled("%s", TL("Marked (next start) are saved now and apply the next time the game starts.",
-                                 "As marcadas (próxima partida) são gravadas agora e valem na próxima vez que o jogo abrir."));
+    ImGui::SeparatorText("Fixes");
+    ImGui::TextDisabled("%s", "Marked (next start) are saved now and apply the next time the game starts.");
     const ImVec4 amber(0.85f, 0.72f, 0.45f, 1.0f);
     if (ImGui::BeginTable("##fixes", 4, ImGuiTableFlags_SizingStretchProp)) {
         ImGui::TableSetupColumn("name", ImGuiTableColumnFlags_WidthStretch, 0.50f);
@@ -615,14 +585,14 @@ void FixesSection() {
                     dirty = true;
                 }
             }
-            Help(live ? TL("Applies at once.", "Vale na hora.")
-                      : TL("Applies on next start.", "Vale na próxima partida."));
+            Help(live ? "Applies at once."
+                      : "Applies on next start.");
             ImGui::PopID();
             if (!live) {
                 ImGui::SameLine();
                 const bool differs = shown != running;
                 ImGui::TextColored(differs ? amber : ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled), "%s",
-                                   TL("(next start)", "(próxima partida)"));
+                                   "(next start)");
             }
             ImGui::TableNextColumn();
             ImGui::TextDisabled("%llu", static_cast<unsigned long long>(B::Hits(id)));
@@ -633,7 +603,7 @@ void FixesSection() {
     }
 
     // A/B switches read once at start (recompiler or device creation): next start only.
-    ImGui::SeparatorText(TL("A/B switches (next start)", "Chaves A/B (próxima partida)"));
+    ImGui::SeparatorText("A/B switches (next start)");
     struct Extra { const char* name; bool (*current)(); };
     static const Extra extras[] = {
         {"WQM", Shader::Toggles::WholeQuadMode},
@@ -649,17 +619,16 @@ void FixesSection() {
     };
     static_assert(sizeof(extras) / sizeof(extras[0]) == TlgSettings::kExtraPrefs);
     if (BeginRows("##extras")) {
-        static const char* const choices[] = {TL("Default", "Padrão"), TL("Off", "Desligado"), TL("On", "Ligado")};
+        static const char* const choices[] = {"Default", "Off", "On"};
         static const int values[] = {-1, 0, 1};
         for (int e = 0; e < TlgSettings::kExtraPrefs; ++e) {
             char label[64];
             std::snprintf(label, sizeof(label), "%s%s", extras[e].name,
-                          extras[e].current ? (extras[e].current() ? TL("  (running: on)", "  (rodando: ligado)")
-                                                                    : TL("  (running: off)", "  (rodando: desligado)"))
+                          extras[e].current ? (extras[e].current() ? "  (running: on)"
+                                                                    : "  (running: off)")
                                             : "");
             ChoiceRow(label, s.extra_pref[e], choices, values, 3,
-                      TL("Read once at start; saved in tlg.ini and applied on the next start.",
-                         "Lida uma vez ao iniciar; gravada no tlg.ini e aplicada na próxima partida."));
+                      "Read once at start; saved in tlg.ini and applied on the next start.");
         }
         ImGui::EndTable();
     }
@@ -673,68 +642,62 @@ void ControlsTab() {
     auto& s = TlgSettings::Get();
     // Mouse (src/runtime_pad.c): the camera settings apply at once. The buttons and the touchpad
     // mode are fixed unless TLG_KEY_MAP / TLG_MOUSE_PAD_* (or tlg.ini key_map) change them.
-    ImGui::SeparatorText(TL("Mouse", "Mouse"));
+    ImGui::SeparatorText("Mouse");
     if (BeginRows("##mouse")) {
-        CheckRow(TL("Mouse turns the camera", "Mouse gira a câmera"), s.mouse_enabled,
-                 TL("The game window takes the mouse while it has focus. Esc releases it; a click in the window takes it back.",
-                    "A janela do jogo prende o mouse enquanto tem o foco. Esc solta; um clique na janela prende de novo."));
+        CheckRow("Mouse turns the camera", s.mouse_enabled,
+                 "The game window takes the mouse while it has focus. Esc releases it; a click in the window takes it back.");
         ImGui::BeginDisabled(!s.mouse_enabled);
-        FloatRow(TL("Sensitivity", "Sensibilidade"), s.mouse_sensitivity, 0.1f, 5.0f, "%.2f",
-                 TL("How far the camera turns for the same mouse movement.", "Quanto a câmera gira para o mesmo movimento do mouse."));
-        CheckRow(TL("Invert Y axis", "Inverter eixo Y"), s.mouse_invert_y,
-                 TL("Moving the mouse forward looks down.", "Empurrar o mouse para frente olha para baixo."));
+        FloatRow("Sensitivity", s.mouse_sensitivity, 0.1f, 5.0f, "%.2f",
+                 "How far the camera turns for the same mouse movement.");
+        CheckRow("Invert Y axis", s.mouse_invert_y,
+                 "Moving the mouse forward looks down.");
         const bool direct_mouse=runtime_mouse_aim_installed()!=0;
-        if(direct_mouse)InfoRow(TL("Camera input", "Entrada da câmera"),TL("Direct mouse (experimental)","Mouse direto (experimental)"));
+        if(direct_mouse)InfoRow("Camera input","Direct mouse (experimental)");
         ImGui::BeginDisabled(direct_mouse);
-        FloatRow(TL("Smoothing", "Suavização"), s.mouse_smoothing, 0.0f, 0.9f, "%.2f",
-                 TL("Evens out the camera motion; higher values feel softer and a little slower.",
-                    "Deixa o movimento da câmera mais uniforme; valores altos ficam mais suaves e um pouco mais lentos."));
-        FloatRow(TL("Acceleration", "Aceleração"), s.mouse_accel, 0.0f, 2.0f, "%.2f",
-                 TL("Fast movements turn more than slow ones. 0 is linear.", "Movimentos rápidos giram mais que os lentos. 0 é linear."));
-        FloatRow(TL("Anti-dead zone", "Anti-zona morta"), s.mouse_deadzone, 0.0f, 0.5f, "%.2f",
-                 TL("Small mouse movements skip the game's stick dead zone. Raise it if slow movements do nothing.",
-                    "Movimentos pequenos do mouse pulam a zona morta do analógico do jogo. Aumente se movimentos lentos não fizerem nada."));
+        FloatRow("Smoothing", s.mouse_smoothing, 0.0f, 0.9f, "%.2f",
+                 "Evens out the camera motion; higher values feel softer and a little slower.");
+        FloatRow("Acceleration", s.mouse_accel, 0.0f, 2.0f, "%.2f",
+                 "Fast movements turn more than slow ones. 0 is linear.");
+        FloatRow("Anti-dead zone", s.mouse_deadzone, 0.0f, 0.5f, "%.2f",
+                 "Small mouse movements skip the game's stick dead zone. Raise it if slow movements do nothing.");
         ImGui::EndDisabled();
         ImGui::EndDisabled();
-        InfoRow(TL("Left / right / middle", "Esquerdo / direito / do meio"), "R2 / L2 / R3");
-        InfoRow(TL("Touchpad mode", "Modo touchpad"), TL("hold Left Ctrl or Mouse X1", "segure Ctrl esquerdo ou botão X1 do mouse"));
-        InfoRow(TL("In touchpad mode", "No modo touchpad"),
-                TL("left touch/click/drag, middle touch, right two fingers", "esquerdo toca/clica/arrasta, do meio toca, direito dois dedos"));
-        InfoRow(TL("Release the mouse", "Soltar o mouse"), "Esc");
+        InfoRow("Left / right / middle", "R2 / L2 / R3");
+        InfoRow("Touchpad mode", "hold Left Ctrl or Mouse X1");
+        InfoRow("In touchpad mode",
+                "left touch/click/drag, middle touch, right two fingers");
+        InfoRow("Release the mouse", "Esc");
         const char* env = std::getenv("TLG_KEY_MAP");
         const std::string remap = env && env[0] ? std::string(env) : s.key_map;
         if (!remap.empty()) {
-            InfoRow(TL("Remapped", "Remapeado"), remap.c_str());
+            InfoRow("Remapped", remap.c_str());
         }
         ImGui::EndTable();
     }
-    ImGui::SeparatorText(TL("Controller", "Controle"));
+    ImGui::SeparatorText("Controller");
     if (BeginRows("##controller")) {
-        CheckRow(TL("Vibration", "Vibração"), s.rumble,
-                 TL("The controller vibrates with the game. Turn it off if you do not want vibration or if it makes the controller misbehave.",
-                    "O controle vibra com o jogo. Desligue se não quiser vibração ou se ela fizer o controle se comportar mal."));
+        CheckRow("Vibration", s.rumble,
+                 "The controller vibrates with the game. Turn it off if you do not want vibration or if it makes the controller misbehave.");
         ImGui::EndTable();
     }
-    ImGui::SeparatorText(TL("Sensor mode (graffiti)", "Modo sensor (grafite)"));
+    ImGui::SeparatorText("Sensor mode (graffiti)");
     if (BeginRows("##sensor")) {
-        SliderRow(TL("Graffiti aiming speed", "Velocidade da mira do grafite"), s.sensor_aim, 25, 200, "%d%%",
-                  TL("How fast the stick moves the graffiti cursor in sensor mode (100% = default).",
-                     "Quão rápido o analógico move o cursor do grafite no modo sensor (100% = padrão)."));
+        SliderRow("Graffiti aiming speed", s.sensor_aim, 25, 200, "%d%%",
+                  "How fast the stick moves the graffiti cursor in sensor mode (100% = default).");
         ImGui::EndTable();
     }
-    if (ImGui::Button(TL("How to do the graffiti without a gyro", "Como fazer o grafite sem giroscópio"))) {
+    if (ImGui::Button("How to do the graffiti without a gyro")) {
         SetOpen(false);
         OpenGuide();
     }
-    Help(TL("Shows the steps again (the same screen as the first time).",
-            "Mostra os passos de novo (a mesma tela da primeira vez)."));
+    Help("Shows the steps again (the same screen as the first time).");
 }
 
 void OverlayTab() {
     namespace P = TlgPerfStats;
     auto& s = TlgSettings::Get();
     if (BeginRows("##overlay_on")) {
-        CheckRow(TL("Show overlay (F10, Cmd+0)", "Mostrar overlay (F10, Cmd+0)"), s.show_fps, TL("The performance overlay in a corner of the screen.", "O overlay de desempenho num canto da tela."));
+        CheckRow("Show overlay (F10, Cmd+0)", s.show_fps, "The performance overlay in a corner of the screen.");
 #if defined(__APPLE__)
         {
             static std::atomic<bool> hud{false};
@@ -748,11 +711,11 @@ void OverlayTab() {
         ImGui::EndTable();
     }
     ImGui::BeginDisabled(!s.show_fps);
-    ImGui::SeparatorText(TL("What to show", "O que mostrar"));
+    ImGui::SeparatorText("What to show");
     if (ImGui::BeginTable("##overlay_items", 2, ImGuiTableFlags_SizingStretchProp)) {
         ImGui::TableNextColumn();
-        static const char* const names[] = {"FPS", TL("Frametime", "Tempo de quadro"), "Upscaler", TL("GPU (name and use)", "GPU (nome e uso)"), TL("CPU (game)", "CPU (jogo)"),
-                                            TL("RAM (game / total)", "RAM (jogo / total)"), TL("VRAM (used / available)", "VRAM (usada / disponível)")};
+        static const char* const names[] = {"FPS", "Frametime", "Upscaler", "GPU (name and use)", "CPU (game)",
+                                            "RAM (game / total)", "VRAM (used / available)"};
         for (unsigned item = 0; item < 7; ++item) {
             const unsigned bit = 1u << item;
             bool on = (s.overlay_items & bit) != 0;
@@ -762,40 +725,40 @@ void OverlayTab() {
             }
         }
         ImGui::TableNextColumn();
-        ImGui::TextDisabled(TL("Preview", "Prévia"));
+        ImGui::TextDisabled("Preview");
         ImGui::BeginChild("##preview", ImVec2(0, 0), ImGuiChildFlags_Borders | ImGuiChildFlags_AutoResizeY);
         ImGui::SetWindowFontScale(s.overlay_scale / 100.0f);
         const std::string text = OverlayText();
-        ImGui::TextUnformatted(text.empty() ? TL("(nothing selected)", "(nada selecionado)") : text.c_str());
+        ImGui::TextUnformatted(text.empty() ? "(nothing selected)" : text.c_str());
         ImGui::SetWindowFontScale(1.0f);
         ImGui::EndChild();
         ImGui::EndTable();
     }
-    ImGui::SeparatorText(TL("Appearance", "Aparência"));
+    ImGui::SeparatorText("Appearance");
     if (BeginRows("##appearance")) {
-        SliderRow(TL("Font size", "Tamanho da fonte"), s.overlay_scale, 50, 300, "%d%%", TL("Size of the overlay text.", "Tamanho do texto do overlay."));
-        static const char* const corners[] = {TL("Top left", "Superior esquerdo"), TL("Top right", "Superior direito"), TL("Bottom left", "Inferior esquerdo"), TL("Bottom right", "Inferior direito")};
-        ChoiceRow(TL("Corner", "Canto"), s.overlay_corner, corners, nullptr, 4, TL("Where the overlay sits.", "Onde o overlay fica."));
-        SliderRow(TL("Background opacity", "Opacidade do fundo"), s.overlay_opacity, 0, 100, "%d%%", TL("0% is no background.", "0% é sem fundo."));
-        static const char* const layouts[] = {TL("One line", "Uma linha"), TL("One item per line", "Um item por linha")};
-        ChoiceRow(TL("Layout", "Disposição"), s.overlay_layout, layouts, nullptr, 2, TL("Items side by side or stacked.", "Itens lado a lado ou empilhados."));
+        SliderRow("Font size", s.overlay_scale, 50, 300, "%d%%", "Size of the overlay text.");
+        static const char* const corners[] = {"Top left", "Top right", "Bottom left", "Bottom right"};
+        ChoiceRow("Corner", s.overlay_corner, corners, nullptr, 4, "Where the overlay sits.");
+        SliderRow("Background opacity", s.overlay_opacity, 0, 100, "%d%%", "0% is no background.");
+        static const char* const layouts[] = {"One line", "One item per line"};
+        ChoiceRow("Layout", s.overlay_layout, layouts, nullptr, 2, "Items side by side or stacked.");
         ImGui::EndTable();
     }
     ImGui::EndDisabled();
-    ImGui::SeparatorText(TL("About", "Sobre"));
+    ImGui::SeparatorText("About");
     if (BeginRows("##about")) {
         const auto& elf = Common::ElfInfo::Instance();
         char text[160];
         std::snprintf(text, sizeof(text), "%.*s v%.*s", int(elf.GameSerial().size()), elf.GameSerial().data(),
                       int(elf.AppVer().size()), elf.AppVer().data());
-        InfoRow(TL("Game", "Jogo"), text);
+        InfoRow("Game", text);
         const u32 total = background_total;
         if (total) {
-            std::snprintf(text, sizeof(text), TL("loading %u%%", "carregando %u%%"), u32(u64(background_done) * 100 / total));
+            std::snprintf(text, sizeof(text), "loading %u%%", u32(u64(background_done) * 100 / total));
         } else {
-            std::snprintf(text, sizeof(text), TL("ready", "pronto"));
+            std::snprintf(text, sizeof(text), "ready");
         }
-        InfoRow(TL("Shader cache", "Cache de shaders"), text);
+        InfoRow("Shader cache", text);
         ImGui::EndTable();
     }
 }
@@ -881,8 +844,8 @@ void Menu() {
     }
     const float footer = ImGui::GetFrameHeightWithSpacing() * 2.0f + ImGui::GetTextLineHeightWithSpacing() * 2.0f;
     if (ImGui::BeginTabBar("##tabs")) {
-        static const char* const tabs[TabCount] = {"Overlay", TL("Image", "Imagem"), TL("Performance", "Desempenho"),
-                                                   TL("Controls", "Controle")
+        static const char* const tabs[TabCount] = {"Overlay", "Image", "Performance",
+                                                   "Controls"
 #ifdef TLG_RENDERER_V2
                                                    ,"Karma", "Native rendering"
 #endif
@@ -922,19 +885,16 @@ void Menu() {
     ImGui::Separator();
     ImGui::PushTextWrapPos(0.0f);
     ImGui::TextDisabled("%s", footer_help ? footer_help
-                              : TL(PadText("L1 / R1 or Q / E: switch tabs. Settings are saved in tlg.ini.",
+                              : (PadText("L1 / R1 or Q / E: switch tabs. Settings are saved in tlg.ini.",
                                            "LB / RB or Q / E: switch tabs. Settings are saved in tlg.ini.",
-                                           "L / R or Q / E: switch tabs. Settings are saved in tlg.ini."),
-                                   PadText("L1 / R1 ou Q / E: trocar de aba. As configurações ficam salvas em tlg.ini.",
-                                           "LB / RB ou Q / E: trocar de aba. As configurações ficam salvas em tlg.ini.",
-                                           "L / R ou Q / E: trocar de aba. As configurações ficam salvas em tlg.ini.")));
+                                           "L / R or Q / E: switch tabs. Settings are saved in tlg.ini.")));
     ImGui::PopTextWrapPos();
     if (const int changes = RestartChanges()) {
         ImGui::TextColored(ImVec4(0.85f, 0.72f, 0.45f, 1.0f), "%d change%s need%s a restart (unsaved progress is lost).",
                            changes, changes == 1 ? "" : "s", changes == 1 ? "s" : "");
         ImGui::SameLine();
         ImGui::BeginDisabled(!std::getenv("TLG_RESTART_COMMAND"));
-        if (ImGui::Button(TL("Apply and restart", "Aplicar e reiniciar"))) {
+        if (ImGui::Button("Apply and restart")) {
             // The new launch confirms the options once the game shows; run.py restores the
             // previous ones if it never does (restart_unconfirmed).
             s.restart_unconfirmed = true;
@@ -945,9 +905,9 @@ void Menu() {
     } else {
         ImGui::NewLine();
     }
-    const float close_width = ImGui::CalcTextSize(TL("Close", "Fechar")).x + ImGui::GetStyle().FramePadding.x * 2;
+    const float close_width = ImGui::CalcTextSize("Close").x + ImGui::GetStyle().FramePadding.x * 2;
     ImGui::SetCursorPosX(ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x - close_width);
-    if (ImGui::Button(TL("Close", "Fechar"))) {
+    if (ImGui::Button("Close")) {
         keep_open = false;
     }
     ImGui::End();
@@ -1025,8 +985,7 @@ void TextEntryBox() {
     ImGui::SetWindowFontScale(1.0f);
     ImGui::Separator();
     ImGui::TextDisabled("Keyboard: type, Backspace to erase, Enter = OK, Esc = cancel");
-    ImGui::TextDisabled("%s", TL(PadText("Controller: Cross (A) = OK, Circle (B) = cancel", "Controller: A = OK, B = cancel", "Controller: B = OK, A = cancel"),
-                                 PadText("Controle: Xis (A) = OK, Círculo (B) = cancelar", "Controle: A = OK, B = cancelar", "Controle: B = OK, A = cancelar")));
+    ImGui::TextDisabled("%s", (PadText("Controller: Cross (A) = OK, Circle (B) = cancel", "Controller: A = OK, B = cancel", "Controller: B = OK, A = cancel")));
     ImGui::End();
 }
 
@@ -1156,37 +1115,29 @@ std::string SaveWhen(s64 mtime) {
     std::tm tm{};
     localtime_r(&t, &tm);
     char out[64];
-    if (UiPortuguese()) {
-        std::snprintf(out, sizeof(out), "%02d/%02d/%04d · %02d:%02d", tm.tm_mday, tm.tm_mon + 1,
-                      tm.tm_year + 1900, tm.tm_hour, tm.tm_min);
-    } else {
-        static const char* const months[12] = {"Jan", "Feb", "Mar", "Apr", "May", "Jun",
-                                               "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
-        const int hour = tm.tm_hour % 12 ? tm.tm_hour % 12 : 12;
-        std::snprintf(out, sizeof(out), "%s %d, %d · %d:%02d %s", months[tm.tm_mon % 12], tm.tm_mday,
-                      tm.tm_year + 1900, hour, tm.tm_min, tm.tm_hour < 12 ? "AM" : "PM");
-    }
+    static const char* const months[12] = {"Jan", "Feb", "Mar", "Apr", "May", "Jun",
+                                           "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
+    const int hour = tm.tm_hour % 12 ? tm.tm_hour % 12 : 12;
+    std::snprintf(out, sizeof(out), "%s %d, %d · %d:%02d %s", months[tm.tm_mon % 12], tm.tm_mday,
+                  tm.tm_year + 1900, hour, tm.tm_min, tm.tm_hour < 12 ? "AM" : "PM");
     return out;
 }
 
 std::string SaveAgo(s64 mtime) {
     const s64 seconds = s64(std::time(nullptr)) - mtime;
     if (mtime <= 0 || seconds < 0) return {};
-    const bool pt = UiPortuguese();
     char out[64];
-    if (seconds < 60) return pt ? "agora mesmo" : "just now";
+    if (seconds < 60) return "just now";
     if (seconds < 3600) {
         const int m = int(seconds / 60);
-        std::snprintf(out, sizeof(out), pt ? (m == 1 ? "há %d minuto" : "há %d minutos")
-                                           : (m == 1 ? "%d minute ago" : "%d minutes ago"), m);
+        std::snprintf(out, sizeof(out), (m == 1 ? "%d minute ago" : "%d minutes ago"), m);
     } else if (seconds < 86400) {
         const int h = int(seconds / 3600);
-        std::snprintf(out, sizeof(out), pt ? (h == 1 ? "há %d hora" : "há %d horas")
-                                           : (h == 1 ? "%d hour ago" : "%d hours ago"), h);
+        std::snprintf(out, sizeof(out), (h == 1 ? "%d hour ago" : "%d hours ago"), h);
     } else {
         const int d = int(seconds / 86400);
-        if (d == 1) return pt ? "ontem" : "yesterday";
-        std::snprintf(out, sizeof(out), pt ? "há %d dias" : "%d days ago", d);
+        if (d == 1) return "yesterday";
+        std::snprintf(out, sizeof(out), "%d days ago", d);
     }
     return out;
 }
@@ -1198,16 +1149,13 @@ std::string SaveSize(u64 bytes) {
         std::snprintf(out, sizeof(out), "%llu KB", (unsigned long long)((bytes + 1023) / 1024));
     } else {
         std::snprintf(out, sizeof(out), "%.1f MB", double(bytes) / (1024.0 * 1024.0));
-        if (UiPortuguese()) {
-            for (char* c = out; *c; ++c) if (*c == '.') *c = ',';
-        }
     }
     return out;
 }
 
 const char* SaveTitle(int kind) {
-    return kind == 2 ? TL("Load game", "Carregar jogo") : kind == 3 ? TL("Delete save", "Excluir save")
-                                                         : TL("Save game", "Salvar jogo");
+    return kind == 2 ? "Load game" : kind == 3 ? "Delete save"
+                                                         : "Save game";
 }
 
 ImTextureData* SaveTexture(size_t i) {
@@ -1229,8 +1177,8 @@ void SaveCard(const SavePainter& p, float x0, float y0, float x1, const SaveRow&
     const float text_x = x0 + 16 + picture_w + 18;
     std::string when, ago;
     if (row.is_new) {
-        p.Text(text_x, y0 + h / 2 - 20, 17.0f, kSaveText, TL("New save", "Novo save"), true);
-        p.Text(text_x, y0 + h / 2 + 4, 13.5f, kSaveMuted, TL("Create a new save", "Criar um save novo"));
+        p.Text(text_x, y0 + h / 2 - 20, 17.0f, kSaveText, "New save", true);
+        p.Text(text_x, y0 + h / 2 + 4, 13.5f, kSaveMuted, "Create a new save");
         return;
     }
     when = SaveWhen(row.mtime);
@@ -1293,16 +1241,16 @@ void SaveListBox() {
     // Footer: what the buttons do.
     const float fy = header_h + list_h;
     p.Line(0, fy, w, fy, kSaveLine, 1.0f);
-    const char* confirm = save_kind == 2 ? TL("Load", "Carregar") : save_kind == 3 ? TL("Delete", "Excluir")
-                                                                                  : TL("Save here", "Salvar aqui");
+    const char* confirm = save_kind == 2 ? "Load" : save_kind == 3 ? "Delete"
+                                                                                  : "Save here";
     float x = 40;
     p.Button(x, fy + footer_h / 2, 0);
     p.Text(x + 18, fy + footer_h / 2 - 9, 13.5f, 0xb8c2d3, confirm);
     x += 18 + p.Width(13.5f, confirm) + 34;
     p.Button(x, fy + footer_h / 2, 1);
-    p.Text(x + 18, fy + footer_h / 2 - 9, 13.5f, 0xb8c2d3, TL("Back", "Voltar"));
+    p.Text(x + 18, fy + footer_h / 2 - 9, 13.5f, 0xb8c2d3, "Back");
     p.TextRight(w - 28, fy + footer_h / 2 - 8, 12.5f, 0x7f8ba0,
-                TL("Enter / click: choose · Esc / right click: back", "Enter / clique: escolher · Esc / botão direito: voltar"));
+                "Enter / click: choose · Esc / right click: back");
 }
 
 // The message's words for a system message type (sceSaveDataDialog), the game's own text or an
@@ -1314,46 +1262,44 @@ struct SaveMessageWords {
 };
 
 SaveMessageWords SaveMessageFor(int kind, int code, u64 value, const std::string& text) {
-    const bool pt = UiPortuguese();
     switch (code) {
     case 1:
-        return {TL("No saved data", "Nenhum save encontrado"),
-                TL("There is no saved data to load.", "Não há nenhum save para carregar."), 0, false};
+        return {"No saved data",
+                "There is no saved data to load.", 0, false};
     case 2:
-        if (kind == 2) return {TL("Load this save?", "Carregar este save?"),
-                               TL("Progress that was not saved will be lost.", "O progresso não salvo será perdido."), 1, false};
-        if (kind == 3) return {TL("Delete this save?", "Excluir este save?"),
-                               TL("This cannot be undone.", "Não dá para desfazer."), 1, true};
-        return {TL("Save the game?", "Salvar o jogo?"), TL("A new save will be created.", "Um save novo será criado."), 1, false};
+        if (kind == 2) return {"Load this save?",
+                               "Progress that was not saved will be lost.", 1, false};
+        if (kind == 3) return {"Delete this save?",
+                               "This cannot be undone.", 1, true};
+        return {"Save the game?", "A new save will be created.", 1, false};
     case 3:
-        return {TL("Overwrite this save?", "Sobrescrever este save?"),
-                TL("The current progress will replace this save. This cannot be undone.",
-                   "O progresso atual vai substituir este save. Não dá para desfazer."), 1, true};
+        return {"Overwrite this save?",
+                "The current progress will replace this save. This cannot be undone.", 1, true};
     case 4:
     case 8:
-        return {TL("Not enough space", "Sem espaço suficiente"),
-                TL("Free some disk space and try again.", "Libere espaço no disco e tente de novo."), 0, true};
+        return {"Not enough space",
+                "Free some disk space and try again.", 0, true};
     case 6:
-        return {TL("This save is damaged", "Este save está corrompido"),
-                TL("It cannot be used.", "Não dá para usar este save."), 0, true};
+        return {"This save is damaged",
+                "It cannot be used.", 0, true};
     case 10:
-        return {TL("A damaged save was found", "Um save corrompido foi encontrado"),
-                TL("It was deleted.", "Ele foi excluído."), 0, true};
+        return {"A damaged save was found",
+                "It was deleted.", 0, true};
     case 11:
-        return {TL("A damaged save was found", "Um save corrompido foi encontrado"),
-                TL("A new save was created in its place.", "Um save novo foi criado no lugar."), 0, true};
+        return {"A damaged save was found",
+                "A new save was created in its place.", 0, true};
     case 13:
-        return {TL("A damaged save was found", "Um save corrompido foi encontrado"),
-                TL("It was restored.", "Ele foi restaurado."), 0, true};
+        return {"A damaged save was found",
+                "It was restored.", 0, true};
     case 14:
-        return {TL("The saves are too large", "Os saves estão grandes demais"),
-                TL("Delete some saves and try again.", "Exclua alguns saves e tente de novo."), 0, true};
+        return {"The saves are too large",
+                "Delete some saves and try again.", 0, true};
     case 100:
         return {SaveTitle(kind), text, 0, false};
     case 101: {
         char body[96];
-        std::snprintf(body, sizeof(body), pt ? "Código do erro: 0x%08X" : "Error code: 0x%08X", unsigned(value));
-        return {TL("Save data error", "Erro nos dados salvos"), body, 0, true};
+        std::snprintf(body, sizeof(body), "Error code: 0x%08X", unsigned(value));
+        return {"Save data error", body, 0, true};
     }
     default:
         return {SaveTitle(kind), text, 0, false};
@@ -1400,7 +1346,7 @@ void SaveMessageBox() {
         const std::string ago = SaveAgo(message_entry.mtime);
         if (!when.empty() && !ago.empty()) when += " (" + ago + ")";
         p.Text(tx, y + 16, 16.0f, kSaveText,
-               p.Fit(16.0f, message_entry.is_new ? std::string(TL("New save", "Novo save")) : message_entry.title, tw), true);
+               p.Fit(16.0f, message_entry.is_new ? std::string("New save") : message_entry.title, tw), true);
         p.Text(tx, y + 39, 13.0f, kSaveMuted, p.Fit(13.0f, line, tw));
         p.Text(tx, y + 59, 12.5f, kSaveDim, p.Fit(12.5f, when, tw));
         y += card_h + 20;
@@ -1411,8 +1357,8 @@ void SaveMessageBox() {
     }
 
     // Buttons, right-aligned: [no/cancel] [yes/OK]; the focused one is filled.
-    const char* yes = buttons == 1 ? TL("Yes", "Sim") : "OK";
-    const char* no = buttons == 1 ? TL("No", "Não") : TL("Cancel", "Cancelar");
+    const char* yes = buttons == 1 ? "Yes" : "OK";
+    const char* no = buttons == 1 ? "No" : "Cancel";
     const bool two = buttons == 1 || buttons == 3;
     if (!two) message_focus = 1;
     float right = w - pad;
@@ -1440,11 +1386,11 @@ void SaveProgressBox(SaveClock::time_point now) {
     const ImVec2 c = p.P(28 + 13, 26 + 13);
     p.dl->PathArcTo(c, 11.0f * p.k, t * 6.0f, t * 6.0f + 4.4f, 24);
     p.dl->PathStroke(SaveColor(kSaveAccent), 0, 2.4f * p.k);
-    const char* title = progress_kind == 2 ? TL("Loading...", "Carregando...")
-                        : progress_kind == 3 ? TL("Deleting...", "Excluindo...")
-                                             : TL("Saving...", "Salvando...");
+    const char* title = progress_kind == 2 ? "Loading..."
+                        : progress_kind == 3 ? "Deleting..."
+                                             : "Saving...";
     p.Text(66, 20, 21.0f, kSaveText, title, true);
-    p.Text(66, 47, 13.0f, kSaveDim, TL("Do not close the game.", "Não feche o jogo."));
+    p.Text(66, 47, 13.0f, kSaveDim, "Do not close the game.");
     const float bx0 = 28, bx1 = w - 28, by = 84;
     p.Box(bx0, by, bx1, by + 10, kSaveThumb, 5.0f);
     if (progress_percent >= 0) {
@@ -1467,9 +1413,9 @@ void SaveProgressBox(SaveClock::time_point now) {
 
 void SaveToastBox(SaveClock::time_point now) {
     const ImGuiViewport* viewport = ImGui::GetMainViewport();
-    const char* text = toast_kind == 2 ? TL("Save loaded", "Save carregado")
-                       : toast_kind == 3 ? TL("Save deleted", "Save excluído")
-                                         : TL("Game saved", "Jogo salvo");
+    const char* text = toast_kind == 2 ? "Save loaded"
+                       : toast_kind == 3 ? "Save deleted"
+                                         : "Game saved";
     const float in = std::chrono::duration<float>(now - toast_since).count();
     const float out = std::chrono::duration<float>(toast_until - now).count();
     const float alpha = std::clamp(std::min(in / 0.15f, out / 0.4f), 0.0f, 1.0f);
@@ -1492,21 +1438,16 @@ std::atomic<bool> guide_active{false};
 ImRect guide_button_rect;
 
 void GuideBox() {
-    const bool pt = UiPortuguese();
     const char* sticks = PadText("L3+R3", "LS+RS", "LS+RS");
-    const char* shake = PadText(pt ? "✕ (Xis)" : "✕ (cross)", "A", "B");
+    const char* shake = PadText("✕ (cross)", "A", "B");
     const char* spray = PadText("R2", "RT", "ZR");
     char steps[4][200];
-    std::snprintf(steps[0], sizeof(steps[0]), pt ? "Toque em %s juntos: liga o modo sensor e a lata já fica de lado."
-                                                 : "Tap %s together: sensor mode turns on and the can is held sideways.", sticks);
-    std::snprintf(steps[1], sizeof(steps[1]), pt ? "Segure %s para sacudir a lata." : "Hold %s to shake the can.", shake);
-    std::snprintf(steps[2], sizeof(steps[2]), pt ? "Segure %s para pintar e mire com o analógico esquerdo (pouco inclinado vai devagar)."
-                                                 : "Hold %s to spray and aim with the left stick (a small push is slow).", spray);
-    std::snprintf(steps[3], sizeof(steps[3]), pt ? "Toque em %s de novo para voltar a andar." : "Tap %s again to walk again.", sticks);
-    const char* keys = TL("Keyboard: hold T or G (can sideways), Y shakes, F sprays, the arrow keys aim.",
-                          "Teclado: segure T ou G (lata de lado), Y sacode, F pinta, as setas miram.");
-    const char* again = TL("The Insert menu, Controls tab, shows this again.",
-                           "O menu Insert, aba Controle, mostra isto de novo.");
+    std::snprintf(steps[0], sizeof(steps[0]), "Tap %s together: sensor mode turns on and the can is held sideways.", sticks);
+    std::snprintf(steps[1], sizeof(steps[1]), "Hold %s to shake the can.", shake);
+    std::snprintf(steps[2], sizeof(steps[2]), "Hold %s to spray and aim with the left stick (a small push is slow).", spray);
+    std::snprintf(steps[3], sizeof(steps[3]), "Tap %s again to walk again.", sticks);
+    const char* keys = "Keyboard: hold T or G (can sideways), Y shakes, F sprays, the arrow keys aim.";
+    const char* again = "The Insert menu, Controls tab, shows this again.";
     const float w = 640, pad = 30, inner = w - pad * 2, text_x = pad + 40;
     ImFont* font = ImGui::GetFont();
     const ImGuiViewport* viewport = ImGui::GetMainViewport();
@@ -1525,10 +1466,9 @@ void GuideBox() {
     SavePainter p = SavePainterFor(w, h);
     p.Panel(w, h);
     float y = pad;
-    p.Text(pad, y, 23.0f, kSaveText, TL("Graffiti without a gyro", "Grafite sem giroscópio"), true);
+    p.Text(pad, y, 23.0f, kSaveText, "Graffiti without a gyro", true);
     y += 30 + 8;
-    p.Text(pad, y, 14.0f, kSaveMuted, TL("No motion sensor on your controller? Use sensor mode:",
-                                         "Seu controle não tem sensor de movimento? Use o modo sensor:"));
+    p.Text(pad, y, 14.0f, kSaveMuted, "No motion sensor on your controller? Use sensor mode:");
     y += 20 + 22;
     for (int i = 0; i < 4; ++i) {
         const ImVec2 c = p.P(pad + 13, y + 11);
@@ -1544,7 +1484,7 @@ void GuideBox() {
     p.Text(pad, y, 13.0f, kSaveDim, keys, false, 1.0f, inner);
     y += keys_h + 22;
     p.Text(pad, y + 15, 12.5f, 0x6f7c92, again, false, 1.0f, inner - 180);
-    const char* ok = TL("Got it", "Entendi");
+    const char* ok = "Got it";
     const float bw = 22 + 20 + 10 + p.Width(15.0f, ok) + 22, x0 = w - pad - bw;
     p.Box(x0, y, w - pad, y + 46, kSaveAccent, 12.0f);
     p.Button(x0 + 32, y + 23, 0);
@@ -1600,9 +1540,9 @@ void LoadingScreen() {
     const u32 done = loading_done, total = loading_total;
     const bool compile = loading_compile;
     ImGui::SetWindowFontScale(1.6f);
-    ImGui::TextUnformatted(compile ? TL("Compiling shaders...", "Compilando shaders...")
-                           : total ? TL("Loading shader cache...", "Carregando o cache de shaders...")
-                                   : TL("Preparing graphics...", "Preparando os gráficos..."));
+    ImGui::TextUnformatted(compile ? "Compiling shaders..."
+                           : total ? "Loading shader cache..."
+                                   : "Preparing graphics...");
     ImGui::SetWindowFontScale(1.0f);
     if (total) {
         char count[64];
@@ -1615,15 +1555,12 @@ void LoadingScreen() {
                                                              loading_compile_started)
                                    .count();
         const u32 left = u32(elapsed * double(total - done) / double(done)) + 1;
-        ImGui::Text(TL("About %u:%02u left", "Faltam cerca de %u:%02u"), left / 60, left % 60);
+        ImGui::Text("About %u:%02u left", left / 60, left % 60);
     }
     ImGui::PushTextWrapPos(0.0f);
-    ImGui::TextDisabled("%s", compile ? TL("Only on the first start on this computer and after updates: "
-                                           "then the game runs without compiling shaders.",
-                                           "Só na primeira abertura neste computador e depois de "
-                                           "atualizações: depois o jogo roda sem compilar shaders.")
-                                      : TL("The first start after an update takes longer.",
-                                           "A primeira abertura depois de uma atualização demora mais."));
+    ImGui::TextDisabled("%s", compile ? "Only on the first start on this computer and after updates: "
+                                           "then the game runs without compiling shaders."
+                                      : "The first start after an update takes longer.");
     ImGui::PopTextWrapPos();
     ImGui::End();
 }
