@@ -3,6 +3,8 @@
 
 #pragma once
 
+#include <unordered_map>
+
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -154,6 +156,11 @@ public:
     bool ResolveReadbacks(VAddr address, u64 size, bool assume_locks = true,
                           ReadbackSource source = ReadbackSource::Unknown);
     void CancelReadbacks(VAddr address, u64 size, bool exact = false);
+    /// tlg: copies the bytes of pending readbacks in [address, address + size) into `dst` (which
+    /// holds guest memory from `dst_base`) on the GPU, after the image copies that fill them.
+    /// Returns false when there are none.
+    bool CopyPendingReadbacks(VAddr address, u64 size, const Buffer* dst, VAddr dst_base,
+                              u64 dst_size);
 
     /// Retrieves the image handle of the image with the provided attributes.
     [[nodiscard]] ImageId FindImage(ImageDesc& desc, bool exact_fmt = false);
@@ -585,6 +592,9 @@ private:
     }
     ReadbackQueue<Vulkan::StagingBufferRef> pending_readbacks;
     std::mutex readback_mutex;
+    /// tlg: TLG_UNBOUNDED_READBACK_WAIT=2: images a huge bind read while their copy was pending,
+    /// by guest address, with the frame of the last such read (readback_mutex).
+    std::unordered_map<VAddr, u64> huge_read_images;
     std::atomic<bool> has_pending_readbacks{false};
     /// tlg: page span of the queued copies (ReadbackQueue::Bounds), published with the flag.
     std::atomic<u64> pending_lo{~0ULL}, pending_hi{0};
@@ -594,7 +604,7 @@ private:
         pending_lo.store(lo, std::memory_order_relaxed);
         pending_hi.store(hi, std::memory_order_relaxed);
     }
-    u64 readbacks_queued = 0, readbacks_completed = 0, readbacks_waited = 0, readbacks_superseded = 0;
+    u64 readbacks_queued = 0, readbacks_completed = 0, readbacks_waited = 0, readbacks_superseded = 0, readbacks_gpu_copied = 0;
     u64 readbacks_canceled = 0, readbacks_peak_bytes = 0;
     std::chrono::steady_clock::time_point readback_report = std::chrono::steady_clock::now();
     ReadbackSourceStats readback_sources;

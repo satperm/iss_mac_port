@@ -52,6 +52,30 @@ inline thread_local WrittenBindingSource written_binding_source;
 /// real size, clamped to the mapping): it does not wait for image readbacks in its range.
 inline thread_local bool obtain_unbounded = false;
 
+/// tlg: huge read-only binds (256 MB or more: 2.5 GB from 0x8871258500 in Seattle, every frame)
+/// cover render targets the game reads back. TLG_UNBOUNDED_READBACK_WAIT chooses what they do
+/// with copies still on their way back:
+/// - 2 (default): their bytes are copied into unified memory on the GPU after the image copies,
+///   so the bind sees them without the CPU waiting for the GPU. Images huge binds read lately are
+///   copied into unified memory when their copy is recorded (TextureCache::ProcessDownloadImages,
+///   outside any render pass), others when a bind needs them. Binds outside unified memory wait,
+///   as with 1. M3 Max, uncapped, vs 1: Seattle
+///   101.6 -> 120 (display cap), water 93.5 -> 106.8, village 4K 95.2 -> 95.2;
+/// - 1: wait for them, as every bind does (0.3.4.1);
+/// - 0: skip the wait. Default in 0.3.4; it broke the cannery at the start of the game (#243):
+///   its lighting reads such a target through a huge bind, and a frame-old copy made the lit
+///   floor go dark for a frame and left black squares.
+enum class HugeReadback { Wait, Skip, GpuCopy };
+inline HugeReadback HugeReadbackMode() {
+    static const HugeReadback mode = [] {
+        const char* e = std::getenv("TLG_UNBOUNDED_READBACK_WAIT");
+        if (e && *e == '0') return HugeReadback::Skip;
+        if (e && *e == '1') return HugeReadback::Wait;
+        return HugeReadback::GpuCopy;
+    }();
+    return mode;
+}
+
 class TextureCache;
 class MemoryTracker;
 class PageManager;
@@ -149,6 +173,12 @@ public:
     [[nodiscard]] bool IsRegionGpuModified(VAddr addr, size_t size);
 
     /// tlg: TLG_UNIFIED_MEMORY (unified_memory.h): the range is in the imported guest memory.
+    /// tlg: the unified buffer when [addr, addr + size) lies in it (its guest base in `base`).
+    [[nodiscard]] const Buffer* UnifiedBufferFor(VAddr addr, u64 size, VAddr& base) const noexcept {
+        if (!IsUnified(addr, size)) return nullptr;
+        base = unified_base;
+        return unified_buffer.get();
+    }
     [[nodiscard]] bool IsUnified(VAddr addr, u64 size) const noexcept {
         return addr >= unified_base && addr + size <= unified_end;
     }

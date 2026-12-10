@@ -829,31 +829,20 @@ void NoteWrittenBinding(VAddr addr, u32 size) {
 }
 } // namespace
 
-namespace {
-/// tlg: TLG_UNBOUNDED_READBACK_WAIT=0 skips the wait for huge read-only binds (256 MB or more:
-/// 2.5 GB from 0x8871258500 in Seattle, every frame), which cover render targets the game reads
-/// back: Seattle 99 -> 106-115 FPS. It was the default in 0.3.4 and broke the cannery at the start
-/// of the game (#243): its lighting reads such a target through a huge bind, and a frame-old copy
-/// made the lit floor go dark for a frame and left black squares while Delsin moved.
-bool WaitReadbacksFor(bool is_written) {
-    static const bool wait_unbounded = [] {
-        const char* e = std::getenv("TLG_UNBOUNDED_READBACK_WAIT");
-        return !(e && *e == '0');
-    }();
-    const bool unbounded = std::exchange(obtain_unbounded, false);
-    return is_written || !unbounded || wait_unbounded;
-}
-} // namespace
-
 std::pair<const Buffer*, u64> BufferCache::ObtainBuffer(VAddr device_addr, u32 size,
                                                         bool is_written, bool is_texel_buffer) {
-    const bool wait_readbacks = WaitReadbacksFor(is_written);
+    const bool unbounded = std::exchange(obtain_unbounded, false) && !is_written;
+    const HugeReadback huge = unbounded ? HugeReadbackMode() : HugeReadback::Wait;
+    const bool wait_readbacks = huge == HugeReadback::Wait;
     if (Unified::Enabled()) [[unlikely]] {
         if (unified_end == 0 && !unified_failed) {
             EnableUnified();
         }
         if (IsUnified(device_addr, size)) {
-            if (wait_readbacks) {
+            if (huge == HugeReadback::GpuCopy) {
+                texture_cache.CopyPendingReadbacks(device_addr, size, unified_buffer.get(),
+                                                   unified_base, unified_end - unified_base);
+            } else if (wait_readbacks) {
                 texture_cache.ResolveReadbacks(device_addr, size, true, ReadbackSource::BufferObtain);
             }
             return ObtainUnified(device_addr, size, is_written);
@@ -863,7 +852,8 @@ std::pair<const Buffer*, u64> BufferCache::ObtainBuffer(VAddr device_addr, u32 s
         NoteGpuWriteForEager(device_addr, size);
         NoteWrittenBinding(device_addr, size);
     }
-    if (wait_readbacks) {
+    // Outside unified memory the GPU copy (TLG_UNBOUNDED_READBACK_WAIT=2) is untested: wait.
+    if (wait_readbacks || huge == HugeReadback::GpuCopy) {
         texture_cache.ResolveReadbacks(device_addr, size, true, ReadbackSource::BufferObtain);
     }
     const bool stats = BufferStatsEnabled();
