@@ -55,13 +55,14 @@ inline thread_local bool obtain_unbounded = false;
 /// tlg: huge read-only binds (256 MB or more: 2.5 GB from 0x8871258500 in Seattle, every frame)
 /// cover render targets the game reads back. TLG_UNBOUNDED_READBACK_WAIT chooses what they do
 /// with copies still on their way back:
-/// - 2 (default): their bytes are copied into unified memory on the GPU after the image copies,
+/// - 2: their bytes are copied into unified memory on the GPU after the image copies,
 ///   so the bind sees them without the CPU waiting for the GPU. Images huge binds read lately are
 ///   copied into unified memory when their copy is recorded (TextureCache::ProcessDownloadImages,
 ///   outside any render pass), others when a bind needs them. Binds outside unified memory wait,
 ///   as with 1. M3 Max, uncapped, vs 1: Seattle
 ///   101.6 -> 120 (display cap), water 93.5 -> 106.8, village 4K 95.2 -> 95.2;
-/// - 1: wait for them, as every bind does (0.3.4.1);
+/// - 1 (default): wait for them, as every bind does (0.3.4.1). 2 made the Salmon Bay tanks on the
+///   dock (water save) go dark for single frames twice in 40 s (owner saw it too; none with 1);
 /// - 0: skip the wait. Default in 0.3.4; it broke the cannery at the start of the game (#243):
 ///   its lighting reads such a target through a huge bind, and a frame-old copy made the lit
 ///   floor go dark for a frame and left black squares.
@@ -70,8 +71,8 @@ inline HugeReadback HugeReadbackMode() {
     static const HugeReadback mode = [] {
         const char* e = std::getenv("TLG_UNBOUNDED_READBACK_WAIT");
         if (e && *e == '0') return HugeReadback::Skip;
-        if (e && *e == '1') return HugeReadback::Wait;
-        return HugeReadback::GpuCopy;
+        if (e && *e == '2') return HugeReadback::GpuCopy;
+        return HugeReadback::Wait;
     }();
     return mode;
 }
