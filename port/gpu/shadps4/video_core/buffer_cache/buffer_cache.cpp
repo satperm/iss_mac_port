@@ -830,14 +830,15 @@ void NoteWrittenBinding(VAddr addr, u32 size) {
 } // namespace
 
 namespace {
-/// tlg: TLG_UNBOUNDED_READBACK_WAIT=1 restores the wait. A huge read-only bind (256 MB or more:
-/// 2.5 GB from 0x8871258500 in Seattle, every frame) covered a render target the
-/// game reads back and waited for the GPU each frame: Seattle 99 -> 106-115 FPS without the
-/// readback. The bytes it may read there are then up to a frame old, as with stale readbacks.
+/// tlg: TLG_UNBOUNDED_READBACK_WAIT=0 skips the wait for huge read-only binds (256 MB or more:
+/// 2.5 GB from 0x8871258500 in Seattle, every frame), which cover render targets the game reads
+/// back: Seattle 99 -> 106-115 FPS. It was the default in 0.3.4 and broke the cannery at the start
+/// of the game (#243): its lighting reads such a target through a huge bind, and a frame-old copy
+/// made the lit floor go dark for a frame and left black squares while Delsin moved.
 bool WaitReadbacksFor(bool is_written) {
     static const bool wait_unbounded = [] {
         const char* e = std::getenv("TLG_UNBOUNDED_READBACK_WAIT");
-        return e && *e == '1';
+        return !(e && *e == '0');
     }();
     const bool unbounded = std::exchange(obtain_unbounded, false);
     return is_written || !unbounded || wait_unbounded;
