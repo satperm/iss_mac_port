@@ -213,6 +213,41 @@ bool TextureCache::ResolveReadbacks(VAddr address, u64 size, bool assume_locks,
     return true;
 }
 
+bool TextureCache::CopyPendingReadbacks(VAddr address, u64 size, const Buffer* dst,
+                                        VAddr dst_base, u64 dst_size) {
+    if (!deferred_readbacks || !has_pending_readbacks.load(std::memory_order_acquire)) return false;
+    if (address + size <= pending_lo.load(std::memory_order_relaxed) ||
+        address >= pending_hi.load(std::memory_order_relaxed)) {
+        return false;
+    }
+    std::scoped_lock lock{readback_mutex};
+    // Copies the GPU has finished are published now, without a copy or a wait.
+    RetireReadbacks();
+    bool any = false, copied = false;
+    const u64 frame = TlgFreeze::flips_submitted.load(std::memory_order_relaxed);
+    pending_readbacks.ForEachOverlapping(address, size, [&](auto& entry) {
+        any = true;
+        huge_read_images[entry.address] = frame; // also when already copied, to keep it learned
+        if (entry.gpu_copied_to == dst) return;
+        const VAddr lo = std::max<VAddr>({entry.address, address, dst_base});
+        const VAddr hi = std::min<VAddr>({entry.address + entry.size, address + size,
+                                          dst_base + dst_size});
+        if (lo >= hi) return;
+        // Oldest first, so a later copy of the same image lands on top.
+        const vk::BufferCopy copy{entry.payload.offset + (lo - entry.address), lo - dst_base,
+                                  hi - lo};
+        // Once per copy and buffer: uploads over its pages wait for it first (UploadCopies).
+        runtime.CopyBuffer(entry.payload.buffer, dst, std::span{&copy, 1});
+        if (lo == entry.address && hi == entry.address + entry.size) entry.gpu_copied_to = dst;
+        ++readbacks_gpu_copied;
+        copied = true;
+    });
+    // Visible to what reads them next even without a hazard check (compute dispatches between
+    // two sync packets of the game's queue skip it: Rasterizer::AcbUnordered).
+    if (copied) runtime.FlushBarriers();
+    return any;
+}
+
 void TextureCache::CancelReadbacks(VAddr address, u64 size, bool exact) {
     if (!deferred_readbacks) return;
     std::scoped_lock lock{readback_mutex};
@@ -322,6 +357,7 @@ void TextureCache::ProcessDownloadImages() {
         }();
         const u64 frame = TlgFreeze::flips_submitted.load(std::memory_order_relaxed);
         boost::container::small_vector<ImageId, 8> later;
+        bool copied_to_unified = false;
         for (const ImageId image_id : download_images) {
             auto& image = slot_images[image_id];
             if (False(image.flags & ImageFlagBits::GpuModified)) continue;
@@ -361,6 +397,24 @@ void TextureCache::ProcessDownloadImages() {
                     }
                     pending_readbacks.Push(copy->guest_address, copy->size,
                         scheduler.CurrentTick(), copy->staging);
+                    // tlg: TLG_UNBOUNDED_READBACK_WAIT=2: into unified memory now, outside any
+                    // render pass, so huge binds over it neither wait nor copy.
+                    VAddr unified_base{};
+                    // Only images huge binds read lately (60 frames): ISS copies a 512x512 image
+                    // back every frame that the village at 4K never reads, and the copy cost 0.7%.
+                    const auto read = huge_read_images.find(copy->guest_address);
+                    if (HugeReadbackMode() == HugeReadback::GpuCopy &&
+                        read != huge_read_images.end() && frame - read->second <= 60) {
+                        if (const Buffer* unified = buffer_cache.UnifiedBufferFor(
+                                copy->guest_address, copy->size, unified_base)) {
+                            const vk::BufferCopy region{copy->staging.offset,
+                                copy->guest_address - unified_base, copy->size};
+                            runtime.CopyBuffer(copy->staging.buffer, unified, std::span{&region, 1});
+                            pending_readbacks.Back().gpu_copied_to = unified;
+                            ++readbacks_gpu_copied;
+                            copied_to_unified = true;
+                        }
+                    }
                     PublishPendingSpan();
                     has_pending_readbacks.store(true, std::memory_order_release);
                     ++readbacks_queued;
@@ -368,21 +422,24 @@ void TextureCache::ProcessDownloadImages() {
                 }
             }
         }
+        // Visible even to dispatches that skip the hazard check (Rasterizer::AcbUnordered).
+        if (copied_to_unified) runtime.FlushBarriers();
         download_images.clear();
         download_images.insert(later.begin(), later.end());
         has_download_images.store(!download_images.empty(), std::memory_order_release);
         if (Vulkan::WaitDiagnostics::Enabled()) {
             const auto now = std::chrono::steady_clock::now();
             if (now - readback_report >= std::chrono::seconds(5)) {
-                std::printf("Readback profile: queued %llu, completed %llu (%llu superseded, not published), demand/budget waits %llu, canceled %llu, pending %.2f MiB, peak %.2f MiB\n",
+                std::printf("Readback profile: queued %llu, completed %llu (%llu superseded, not published), demand/budget waits %llu, canceled %llu, gpu-copied %llu, pending %.2f MiB, peak %.2f MiB\n",
                     static_cast<unsigned long long>(readbacks_queued),
                     static_cast<unsigned long long>(readbacks_completed),
                     static_cast<unsigned long long>(readbacks_superseded),
                     static_cast<unsigned long long>(readbacks_waited),
                     static_cast<unsigned long long>(readbacks_canceled),
+                    static_cast<unsigned long long>(readbacks_gpu_copied),
                     pending_readbacks.Bytes() / 1048576.0, readbacks_peak_bytes / 1048576.0);
                 readbacks_queued = readbacks_completed = readbacks_waited = readbacks_canceled = 0;
-                readbacks_superseded = 0;
+                readbacks_superseded = readbacks_gpu_copied = 0;
                 readbacks_peak_bytes = pending_readbacks.Bytes();
                 readback_sources.Report(stdout);
                 if (stale_readbacks) {

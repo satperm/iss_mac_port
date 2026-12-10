@@ -24,6 +24,7 @@ public:
         Payload payload;
         bool valid = true;
         bool watched = true; ///< still protects its pages (see ReleaseOutside)
+        const void* gpu_copied_to = nullptr; ///< tlg: buffer its bytes were copied into on the GPU
     };
     bool CanFit(std::uint64_t size) const {
         return entries.size() < max_entries && size <= max_bytes && bytes <= max_bytes - size;
@@ -103,6 +104,14 @@ public:
             hi = std::max(hi, (entry.address + entry.size + 4095) & ~std::uint64_t{4095});
         }
     }
+    /// tlg: valid copies sharing bytes with [address, address + size), oldest first.
+    template <typename Visit>
+    void ForEachOverlapping(std::uint64_t address, std::uint64_t size, Visit&& visit) {
+        for (auto& entry : entries) {
+            if (entry.valid && Overlaps(entry, address, size, true)) visit(entry);
+        }
+    }
+    Entry& Back() { return entries.back(); }
     std::uint64_t Bytes() const { return bytes; }
     bool Empty() const { return entries.empty(); }
 
