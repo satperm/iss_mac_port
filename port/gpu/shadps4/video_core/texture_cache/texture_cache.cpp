@@ -1,3 +1,4 @@
+#include <limits>
 #include <map>
 #include "tlg_perf_trace.h"
 // SPDX-FileCopyrightText: Copyright 2024-2026 shadPS4 Emulator Project
@@ -2271,11 +2272,13 @@ void TextureCache::RunGarbageCollector() {
             TlgStats::vk_heap_bytes.store(used, std::memory_order_relaxed);
         }
     }
-    // tlg: TLG_MEM_REPORT=1: images and the allocator's memory by type every 10 s.
-    static const bool mem_report = [] {
+    // tlg: TLG_MEM_REPORT=1: images and the allocator's memory by type every 10 s; =2 also the
+    // images by host format (count, guest and host sizes), largest host total first.
+    static const int mem_report_level = [] {
         const char* env = std::getenv("TLG_MEM_REPORT");
-        return env && *env == '1';
+        return env && (*env == '1' || *env == '2') ? *env - '0' : 0;
     }();
+    const bool mem_report = mem_report_level != 0;
     static auto mem_report_time = std::chrono::steady_clock::now();
     if (mem_report && std::chrono::steady_clock::now() - mem_report_time >= std::chrono::seconds(10)) {
         mem_report_time = std::chrono::steady_clock::now();
@@ -2293,6 +2296,35 @@ void TextureCache::RunGarbageCollector() {
                 std::printf("  memory type %u: %u blocks %llu MiB, %u allocations %llu MiB\n", type,
                             t.blockCount, (unsigned long long)(t.blockBytes >> 20),
                             t.allocationCount, (unsigned long long)(t.allocationBytes >> 20));
+            }
+        }
+        if (mem_report_level == 2) {
+            struct Group {
+                u64 count = 0, guest = 0, host = 0;
+            };
+            std::map<std::string, Group> groups;
+            std::scoped_lock lock{mutex};
+            lru_cache.ForEachItemBelow(std::numeric_limits<s64>::max(), [&](ImageId image_id) {
+                const auto& image = slot_images[image_id];
+                const auto& info = image.info;
+                const char* kind = info.props.is_depth ? "depth"
+                                   : info.props.is_bc_decoded ? "bc-decoded"
+                                   : info.props.is_block ? "block"
+                                   : True(image.flags & ImageFlagBits::GpuModified) ? "gpu-written"
+                                                                                     : "cpu";
+                auto& g = groups[fmt::format("{} {} mips>1:{}", vk::to_string(info.pixel_format), kind,
+                                             info.resources.levels > 1)];
+                ++g.count;
+                g.guest += info.guest_size;
+                g.host += image.GetHostImageSize();
+            });
+            std::vector<std::pair<std::string, Group>> sorted(groups.begin(), groups.end());
+            std::ranges::sort(sorted, [](const auto& a, const auto& b) { return a.second.host > b.second.host; });
+            for (size_t i = 0; i < std::min<size_t>(sorted.size(), 16); ++i) {
+                const auto& [name, g] = sorted[i];
+                std::printf("  images %s: %llu, guest %llu MiB, host %llu MiB\n", name.c_str(),
+                            (unsigned long long)g.count, (unsigned long long)(g.guest >> 20),
+                            (unsigned long long)(g.host >> 20));
             }
         }
     }
