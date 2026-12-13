@@ -28,7 +28,7 @@ namespace {
 // tlg: staging memory is populated (allocated and cleared) by the kernel on first CPU access,
 // ~2 ms per 16 MiB block. Streaming bursts a few seconds apart re-created the blocks trimmed
 // in between and copies into them ran at 0.3 GB/s (stutter). Blocks now live 30 s idle, the
-// upload ring keeps TLG_STAGING_KEEP_MB (512) and is populated at startup.
+// upload ring keeps TLG_STAGING_KEEP_MB (64-128 MiB, see the constructor), populated at startup.
 constexpr u64 RING_IDLE_FRAMES = 3000;
 constexpr u64 LARGE_IDLE_FRAMES = 3000;
 constexpr u64 PREWARM_BLOCKS = 8;
@@ -45,13 +45,17 @@ u64 RoundAllocationSize(u64 size) {
 StagingBufferPool::StagingBufferPool(const Instance& instance_, Scheduler& scheduler_)
     : instance{instance_}, scheduler{scheduler_} {
     const char* env = std::getenv("TLG_STAGING_KEEP_MB");
-    // tlg: 512 MiB, or RAM / 64 on smaller Macs (256 MiB with 16 GB).
-    u64 keep_mb = 512;
+    // tlg: RAM / 256 between 64 and 128 MiB (64 with 16 GB, 128 from 32 GB). Blocks above it
+    // stay while used and 30 s after (RING_IDLE_FRAMES), so streaming keeps its blocks; the old
+    // 512 MiB (RAM / 64) only kept idle blocks: 2026-12-13, M3 Max, 512 -> 128 MiB: footprint
+    // -0.4 to -0.6 GB standing (Seattle 6.5 -> 5.9 GB, truck 5.7 -> 5.2), -0.2 GB in the chase,
+    // same FPS and worst frames, staging 0 ms in every spike (chase, cannery).
+    u64 keep_mb = 128;
 #ifdef __APPLE__
     u64 ram = 0;
     size_t len = sizeof(ram);
     if (sysctlbyname("hw.memsize", &ram, &len, nullptr, 0) == 0) {
-        keep_mb = std::clamp<u64>(ram / 64 / 1_MB, 64, 512);
+        keep_mb = std::clamp<u64>(ram / 256 / 1_MB, 64, 128);
     }
 #endif
     keep_blocks = (env ? std::strtoull(env, nullptr, 10) : keep_mb) * 1_MB / BLOCK_SIZE;
