@@ -3855,8 +3855,34 @@ bool TlgSplitHost(const TlgGpuRecord* r) {
 } // namespace Libraries::GnmDriver
 
 /// tlg (native frames ahead): wait until the GPU thread has processed every submission so far.
+extern "C" void tlg_native_particle_wait_active();
+
+/// tlg (native frames ahead, the late particle read at 0x3ee160): wait until the GPU thread has
+/// processed every submission so far, and the draw recording thread has recorded it. The read rewrites
+/// particle draw counts in the previous frame's command memory, which the recording thread reads when it
+/// records those draws: waiting only for the command thread left a window where a frame's draws got a
+/// count mid-rewrite (Salmon Bay tanks dark for a frame with TLG_UNBOUNDED_READBACK_WAIT=2). The GPU
+/// itself is not waited for. M3 Max, 100 s uncapped, against waiting for readbacks (mode 1): Seattle
+/// 101.2 -> 107.5, water 93.0 -> 103.3, village 4K 95.3 -> 94.8 FPS; water flicker 0 in 3 x 90 s.
+/// TLG_PARTICLE_WAIT_RETIRED=0: only the command thread, as before.
 extern "C" void tlg_gpu_wait_processed() {
-    if (liverpool) liverpool->WaitGpuIdle();
+    if (!liverpool) {
+        return;
+    }
+    liverpool->WaitGpuIdle();
+    static const bool retired = [] {
+        const char* env = std::getenv("TLG_PARTICLE_WAIT_RETIRED");
+        return !(env && *env == '0');
+    }();
+    if (!retired) {
+        return;
+    }
+    tlg_native_particle_wait_active();
+    // Bounded: a stuck recorder must not stop the game.
+    const auto start = std::chrono::steady_clock::now();
+    while (!liverpool->IsGpuIdle() && std::chrono::steady_clock::now() - start < std::chrono::milliseconds(30)) {
+        std::this_thread::sleep_for(std::chrono::microseconds(20));
+    }
 }
 
 /// tlg (native frames ahead): only the compute queues' submissions so far.
