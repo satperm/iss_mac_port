@@ -61,20 +61,36 @@ inline thread_local bool obtain_unbounded = false;
 ///   outside any render pass), others when a bind needs them. Binds outside unified memory wait,
 ///   as with 1. M3 Max, uncapped, vs 1: Seattle
 ///   101.6 -> 120 (display cap), water 93.5 -> 106.8, village 4K 95.2 -> 95.2;
-/// - 1 (default): wait for them, as every bind does (0.3.4.1). 2 made the Salmon Bay tanks on the
-///   dock (water save) go dark for single frames twice in 40 s (owner saw it too; none with 1);
+/// - 1: wait for them, as every bind does (0.3.4.1). 2 made the Salmon Bay tanks on the dock (water
+///   save) go dark for single frames (owner saw it too; none with 1): the late particle read
+///   (TLG_PARTICLE_LATE_READ) rewrote draw counts in the previous frame's command memory while the
+///   draw recording thread still read them; 1's wait only hid that by slowing the GPU thread.
+///   The native build's particle wait now waits for that thread (tlg_gpu_wait_processed), so
+///   2 is the default there; elsewhere (no such wait) 1 stays the default;
 /// - 0: skip the wait. Default in 0.3.4; it broke the cannery at the start of the game (#243):
 ///   its lighting reads such a target through a huge bind, and a frame-old copy made the lit
 ///   floor go dark for a frame and left black squares.
 enum class HugeReadback { Wait, Skip, GpuCopy };
+/// tlg: set once the native build's late particle read has waited for the draw recording thread.
+bool NativeParticleWaitActive() noexcept;
 inline HugeReadback HugeReadbackMode() {
-    static const HugeReadback mode = [] {
+    static const int mode = [] {
         const char* e = std::getenv("TLG_UNBOUNDED_READBACK_WAIT");
-        if (e && *e == '0') return HugeReadback::Skip;
-        if (e && *e == '2') return HugeReadback::GpuCopy;
-        return HugeReadback::Wait;
+        if (e && *e == '0') return 0;
+        if (e && *e == '1') return 1;
+        if (e && *e == '2') return 2;
+        return -1;
     }();
-    return mode;
+    switch (mode) {
+    case 0:
+        return HugeReadback::Skip;
+    case 1:
+        return HugeReadback::Wait;
+    case 2:
+        return HugeReadback::GpuCopy;
+    default:
+        return NativeParticleWaitActive() ? HugeReadback::GpuCopy : HugeReadback::Wait;
+    }
 }
 
 class TextureCache;

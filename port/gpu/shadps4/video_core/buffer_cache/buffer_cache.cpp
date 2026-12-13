@@ -7,6 +7,7 @@
 #include <chrono>
 #include <array>
 #include <map>
+#include <atomic>
 #include <mutex>
 #include <unordered_map>
 #include <algorithm>
@@ -953,6 +954,23 @@ std::pair<const Buffer*, u64> BufferCache::ObtainBufferForImage(VAddr device_add
     staging.Flush();
     return {staging.buffer, staging.offset};
 }
+
+namespace {
+std::atomic<bool> native_particle_wait{false};
+} // namespace
+
+bool NativeParticleWaitActive() noexcept {
+    return native_particle_wait.load(std::memory_order_relaxed);
+}
+
+} // namespace VideoCore
+
+/// tlg: called by tlg_gpu_wait_processed (gnmdriver.cpp) when it waits for the draw recording thread.
+extern "C" void tlg_native_particle_wait_active() {
+    VideoCore::native_particle_wait.store(true, std::memory_order_relaxed);
+}
+
+namespace VideoCore {
 
 bool BufferCache::IsRegionCpuModified(VAddr addr, size_t size) {
     return memory_tracker->IsRegionCpuModified(addr, size);
