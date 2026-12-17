@@ -67,6 +67,21 @@ jobs:
           bash port/native/build_host.sh
           bash port/native/make_kit.sh "$PWD/port/out/native-kit" "$PWD/port/deps/llvm"
 
+      # Experimental DLSS 5 neural rendering (port/tlgnr, MLX-DLSS): libTlgNR.dylib + mlx.metallib, arm64.
+      # No network weights: players extract their own (README).
+      - name: Neural rendering key
+        id: tlgnr
+        run: echo "key=tlgnr-$(git rev-parse HEAD:port/third_party/MLX-DLSS)-${{ hashFiles('port/tlgnr/**', 'port/scripts/macos/build_tlgnr.sh') }}" >> "$GITHUB_OUTPUT"
+      - name: Neural rendering cache
+        uses: actions/cache@v4
+        with:
+          path: port/out/tlgnr-src/.build
+          key: ${{ steps.tlgnr.outputs.key }}
+      - name: Neural rendering library
+        run: |
+          xcodebuild -downloadComponent MetalToolchain >/dev/null 2>&1 || true
+          bash port/scripts/macos/build_tlgnr.sh
+
       # Informational: the runner is a VM (its GPU and Rosetta differ from a real Mac).
       - name: Tests
         continue-on-error: true

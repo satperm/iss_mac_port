@@ -340,6 +340,7 @@ final class LauncherModel: ObservableObject {
         UserDefaults.standard.set(settings.metalHUD, forKey: "MetalForceHudEnabled")
         if extra.isEmpty { saves.autoBackUp() }
         var environment = env
+        environment["TLG_NEURAL_DIR"] = NeuralWeights.folder(data: layout.data).path
         for (key, value) in extra { environment[key] = value }
         let plan = layout.launchPlan(settings: settings, env: environment)
         do {

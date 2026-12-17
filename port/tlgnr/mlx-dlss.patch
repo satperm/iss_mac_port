@@ -1,0 +1,40 @@
+diff --git a/Package.swift b/Package.swift
+index 70625ce..f120928 100644
+--- a/Package.swift
++++ b/Package.swift
+@@ -11,6 +11,7 @@ let package = Package(
+     .library(name: "DLSSCoreML", targets: ["DLSSCoreML"]),
+     .library(name: "DLSSMLX", targets: ["DLSSMLX"]),
+     .library(name: "DLSSMedia", targets: ["DLSSMedia"]),
++    .library(name: "TlgNR", type: .dynamic, targets: ["TlgNR"]),
+     .executable(name: "mlxdlss", targets: ["mlxdlss"]),
+     .executable(name: "MLXDLSSApp", targets: ["MLXDLSSApp"]),
+   ],
+@@ -51,6 +52,7 @@ let package = Package(
+         .linkedFramework("Vision"),
+       ]
+     ),
++    .target(name: "TlgNR", dependencies: ["DLSSCore", "DLSSMLX"]),
+     .executableTarget(
+       name: "mlxdlss",
+       dependencies: [
+diff --git a/Sources/DLSSMLX/MLXNeuralRenderingDeviceTemporalBackend.swift b/Sources/DLSSMLX/MLXNeuralRenderingDeviceTemporalBackend.swift
+index f9bf150..d39edbb 100644
+--- a/Sources/DLSSMLX/MLXNeuralRenderingDeviceTemporalBackend.swift
++++ b/Sources/DLSSMLX/MLXNeuralRenderingDeviceTemporalBackend.swift
+@@ -15,8 +15,13 @@ public actor MLXNeuralRenderingDeviceTemporalBackend: NeuralRenderBackend {
+   private let depthInverted: Bool
+   private let historyTransform: NeuralRenderingTextureTransform?
+   private let motionTransform: NeuralRenderingTextureTransform?
+-  private let controlMaskIntensity: Float
+-  private let featureControls: NeuralRenderingFeatureControls
++  private var controlMaskIntensity: Float
++  private var featureControls: NeuralRenderingFeatureControls
++  /// tlg: live controls.
++  public func setControls(style: Int, tone: Float, structure: Float, intensity: Float) {
++    featureControls = NeuralRenderingFeatureControls(normalizedStyle: Float(style) / 128, localToneStrength: tone, localStructureStrength: structure)
++    controlMaskIntensity = intensity
++  }
+   private let geometryPolicy: NeuralRenderingNetworkGeometryPolicy
+   private let temporalProcessor = MLXTemporalFeatureProcessor()
+   private let baseFeatureProcessor = MLXFirstFrameFeatureProcessor()

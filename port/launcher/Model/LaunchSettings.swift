@@ -59,6 +59,15 @@ enum Upscaler: String, CaseIterable, Identifiable {
     }
 }
 
+/// The player's own DLSS 5 neural-rendering weights, extracted from nvngx_dlssnr.dll (never shipped):
+/// <data>/dlss5/NeuralRendering-Small.dlssmodel, optionally NeuralRendering.dlssmodel (the large network).
+enum NeuralWeights {
+    static func folder(data: URL) -> URL { data.appendingPathComponent("dlss5") }
+    static func installed(data: URL) -> Bool {
+        FileManager.default.fileExists(atPath: folder(data: data).appendingPathComponent("NeuralRendering-Small.dlssmodel").path)
+    }
+}
+
 /// Hold frame rate (TLG_QUALITY_TARGET_FPS): the game's own dynamic quality levels, raised when the frame
 /// rate stays under the target and given back after a few seconds of spare time (gpu/shim/tlg_quality.h).
 enum HoldFrameRate: String, CaseIterable, Identifiable {
@@ -210,6 +219,9 @@ struct LaunchSettings: Equatable {
     /// Resolution 1440p/4K, a few % slower.
     var retina = false
     var upscaler = Upscaler.off
+    /// Experimental DLSS 5 neural rendering (TLG_NEURAL) before MetalFX; needs the player's own weights
+    /// (NeuralWeights). Written only with MetalFX.
+    var neural = false
     /// TLG_FAST_SHADER_MATH: shaders without Metal's precise float forms (more FPS where the GPU is the limit).
     var fastShaderMath = true
     var holdFrameRate = HoldFrameRate.off
@@ -277,6 +289,7 @@ struct LaunchSettings: Equatable {
         outputResolution = value("TLG_NATIVE_OUTPUT").flatMap(OutputResolution.init(rawValue:)) ?? .original
         retina = flag("TLG_HIGH_DPI", false)
         upscaler = value("TLG_ISS_UPSCALER").flatMap(Upscaler.init(rawValue:)) ?? .off
+        neural = flag("TLG_NEURAL", false)
         fastShaderMath = flag("TLG_FAST_SHADER_MATH", true)
         holdFrameRate = value("TLG_QUALITY_TARGET_FPS").flatMap(HoldFrameRate.init(rawValue:)) ?? .off
         shadowDetail = value("TLG_SHADOW_CASCADES").flatMap(ShadowDetail.init(rawValue:)) ?? .full
@@ -309,6 +322,7 @@ struct LaunchSettings: Equatable {
         set("TLG_FAST_SHADER_MATH", fastShaderMath ? "1" : "0")
         set("TLG_ISS_TEMPORAL", upscaler == .off ? nil : "1")
         set("TLG_ISS_TEMPORAL_READY", upscaler == .off ? nil : "1")
+        set("TLG_NEURAL", neural && upscaler == .metalfx ? "1" : nil)
         set("TLG_QUALITY_TARGET_FPS", holdFrameRate == .off ? nil : holdFrameRate.rawValue)
         set("TLG_SHADOW_CASCADES", shadowDetail == .full ? nil : shadowDetail.rawValue)
         set("TLG_PARTICLES", particles == .auto ? nil : particles.rawValue)

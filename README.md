@@ -58,6 +58,28 @@ The launcher has presets for each kind of Mac. The main settings:
 In-game shortcuts: **⌘ ,** opens the port menu, **⌘ 0** shows the FPS counter, and **⌘ 8 / F8** takes a
 screenshot (saved to `Desktop/ISS Screenshots`).
 
+## DLSS 5 neural rendering (experimental)
+
+The port can run NVIDIA's DLSS 5 neural-rendering network on Apple Silicon (through
+[MLX-DLSS](https://github.com/iamwavecut/MLX-DLSS)) before MetalFX upscales the picture. It changes
+lighting and materials toward a more photographic look. It is an experiment and costs a lot of FPS
+(M3 Max, 50% render scale, about 80 FPS without it: Exact timing about 35–40 FPS, Async about 65), so it is
+off by default.
+
+**The network weights are not included and never will be.** They are NVIDIA's: you need your own copy
+of `nvngx_dlssnr.dll` (version 310.9.16.0 or newer) and extract the weights on your Mac:
+
+```sh
+git clone https://github.com/iamwavecut/MLX-DLSS && cd MLX-DLSS/python
+python3 -m venv .venv && .venv/bin/pip install -e .
+.venv/bin/mlxdlss-weights all /path/to/nvngx_dlssnr.dll "$HOME/Library/Application Support/ISS/dlss5"
+```
+
+The folder must then hold `NeuralRendering-Small.dlssmodel` (and `NeuralRendering.dlssmodel`, the larger
+network); the `.safetensors` files written next to them are not needed and can be deleted. In the launcher choose **Upscaler: MetalFX**, preferably **Render scale: 50%**, and turn on
+**DLSS 5 neural rendering**. In game, **⌘ ,** opens its settings: style, strength, detail, the small or
+large network, and timing (Async is the fastest).
+
 ## Controls
 
 A PlayStation or Xbox controller is recommended. Keyboard and mouse also work:
@@ -141,6 +163,8 @@ measure performance changes in a real scene.
 - [shadPS4](https://github.com/shadps4-emu/shadPS4): the GPU core.
 - [MoltenVK](https://github.com/KhronosGroup/MoltenVK): Vulkan on Metal.
 - [bloodborne_mac_port](https://github.com/Wooloomooloo2/bloodborne_mac_port): techniques for running PS4 code on macOS.
+- [MLX-DLSS](https://github.com/iamwavecut/MLX-DLSS) (Apache-2.0): the neural-rendering runtime behind the
+  experimental DLSS 5 option. DLSS is a trademark of NVIDIA; NVIDIA's files are not part of this project.
 
 This is an independent, non-commercial project. It is not affiliated with, endorsed or sponsored by
 the game's publisher or developer, and all trademarks belong to their owners.
