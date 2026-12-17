@@ -350,6 +350,16 @@ struct LauncherView: View {
                     }
                     .pickerStyle(.segmented)
                     .help("FSR 3 / MetalFX rebuild a sharp picture from a smaller one, with the HUD at full size, in place of the game's anti-aliasing.")
+                    if model.settings.upscaler == .metalfx {
+                        let weights = NeuralWeights.installed(data: model.layout.data)
+                        Toggle(isOn: Binding(get: { model.settings.neural && weights },
+                                             set: { model.settings.neural = $0 })) {
+                            label("DLSS 5 neural rendering (experimental)",
+                                  weights ? "Before MetalFX. Costs a lot of FPS: best at 50% render scale. Settings in the overlay (⌘,)."
+                                          : "Needs your own network weights in \(NeuralWeights.folder(data: model.layout.data).path): see the README.")
+                        }
+                        .disabled(!weights)
+                    }
                     if model.settings.upscalerOnlySmooths {
                         HStack(alignment: .top, spacing: 10) {
                             Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange).font(.title3)

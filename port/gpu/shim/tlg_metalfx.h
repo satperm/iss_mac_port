@@ -7,10 +7,33 @@
 // commit in call order), and Metal runs the command buffers of one queue in commit order.
 #pragma once
 
+#include <atomic>
 #include <cstdint>
+#include <cstdlib>
 #include <vulkan/vulkan_core.h>
 
 namespace TlgMetalFx {
+
+/// tlg experimental (TLG_NEURAL=1): DLSS 5 neural rendering, live controls from the overlay.
+namespace NeuralLive {
+inline bool Available() {
+    static const bool on = [] { const char* e = std::getenv("TLG_NEURAL"); return e && *e == '1'; }();
+    return on;
+}
+inline std::atomic<bool> enabled{true};
+inline std::atomic<int> style{0};          ///< 0 standard, 1 natural, 2 cinematic
+inline std::atomic<float> tone{1.0f};      ///< local tone strength, 0..2
+inline std::atomic<float> structure{1.0f}; ///< local structure (detail) strength, 0..2
+inline std::atomic<float> intensity{1.0f}; ///< effect blend, 0..2
+inline std::atomic<bool> freeze{false};    ///< photo mode: the network keeps working on one still frame
+inline std::atomic<int> mode{0};            ///< 0 exact (1 frame latency), 1 async, 2 sync
+inline std::atomic<int> model{0};           ///< 0 small, 1 HT
+inline std::atomic<float> comp_detail{1.0f}; ///< detail part of the change, 0..8
+inline std::atomic<float> comp_colour{1.0f}; ///< blurred colour part of the change, 0..4
+inline std::atomic<float> network_rate{0.0f};
+inline std::atomic<float> network_ms{0.0f};
+inline std::atomic<float> wait_ms{0.0f};
+} // namespace NeuralLive
 
 struct Frame {
     VkDevice device;

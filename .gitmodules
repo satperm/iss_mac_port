@@ -19,3 +19,6 @@
 [submodule "port/gpu/third_party/vulkan-headers"]
 	path = port/gpu/third_party/vulkan-headers
 	url = https://github.com/KhronosGroup/Vulkan-Headers.git
+[submodule "port/third_party/MLX-DLSS"]
+	path = port/third_party/MLX-DLSS
+	url = https://github.com/iamwavecut/MLX-DLSS.git

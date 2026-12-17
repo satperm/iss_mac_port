@@ -12,7 +12,7 @@
 #
 # ISS.app/Contents:
 #   MacOS/ISS, tlg-probe, tlggpu-host, tlggpu-host-macos27
-#   Frameworks/*.dylib     universal
+#   Frameworks/*.dylib     universal (libTlgNR.dylib + mlx.metallib: arm64, experimental DLSS 5)
 #   Resources/port/        run_macos.sh, scripts, tools/xpps, patches, the MoltenVK ICD file
 #   Resources/python/      standalone CPython (arm64) with iced-x86 for the scripts
 #   Resources/licenses/
@@ -82,6 +82,13 @@ for marker in MVK_TLG_CONCURRENT_DISPATCH MVK_TLG_LAZY_CACHE_LIBS; do
         { echo "deps/x86_64/lib/libMoltenVK.dylib is not the patched build ($marker missing): run build_moltenvk.sh" >&2; exit 1; }
 done
 install -m755 deps/x86_64/lib/libMoltenVK.dylib "$contents/Frameworks/"   # already universal, patched
+# Experimental DLSS 5 neural rendering (scripts/macos/build_tlgnr.sh, arm64, loaded by the GPU library with
+# dlopen only when TLG_NEURAL=1). The network weights are the player's own and never go into the bundle.
+if [[ -f out/tlgnr/libTlgNR.dylib && -f out/tlgnr/mlx.metallib ]]; then
+    install -m755 out/tlgnr/libTlgNR.dylib "$contents/Frameworks/"
+    install -m644 out/tlgnr/mlx.metallib "$contents/Frameworks/"
+    echo "DLSS 5 neural rendering library included"
+fi
 # Every @rpath dependency must be in the bundle, and nothing may link outside it and the system.
 for file in "$contents"/MacOS/* "$contents"/Frameworks/* "$contents"/Frameworks/native/*; do
     [[ -f $file ]] || continue
@@ -151,6 +158,17 @@ for src in deps/src/*/ gpu/third_party/*/; do
     done
 done
 
+# The DLSS 5 library: MLX-DLSS (Apache-2.0, with its NOTICE) and the Swift packages it links.
+if [[ -f $contents/Frameworks/libTlgNR.dylib ]]; then
+    for file in LICENSE NOTICE; do cp "third_party/MLX-DLSS/$file" "$lic/LICENSE-MLX-DLSS-$file"; done
+    for src in out/tlgnr-src/.build/checkouts/*/; do
+        name=$(basename "$src")
+        for file in LICENSE LICENSE.txt LICENSE.md NOTICE; do
+            if [[ -f $src/$file ]]; then cp "$src/$file" "$lic/LICENSE-$name-$file"; fi
+        done
+    done
+fi
+
 cat > "$contents/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -183,9 +201,10 @@ done
 codesign --force --sign - "$app" >/dev/null
 codesign --verify --deep --strict "$app" || { echo "The signature does not verify" >&2; exit 1; }
 
-# No game data may ship: this repository is public and so are its releases. The one save allowed is the
+# No game data and no NVIDIA files may ship: this repository is public and so are its releases. The one save allowed is the
 # benchmark's (an autosave at the truck crash, without the game's icon).
-if find "$app" \( -name 'eboot.bin' -o -name '*.xpps' -o -name 'shader-jobs.bin' -o -name '*.spv' -o -name 'icon0.png' \) | grep . ||
+if find "$app" \( -name 'eboot.bin' -o -name '*.xpps' -o -name 'shader-jobs.bin' -o -name '*.spv' -o -name 'icon0.png' \
+                  -o -iname 'nvngx*' -o -name '*.dlssmodel' -o -name '*.safetensors' \) | grep . ||
    find "$app" -name 'savedata' ! -path "$port/benchmark/savedata" | grep .; then
     echo "Game data in the bundle" >&2; exit 1
 fi

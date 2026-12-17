@@ -29,6 +29,7 @@ inline bool Mark(unsigned) { return false; }
 #include "tlg_orbs.h"
 #include "tlg_actors.h"
 #include "tlg_graphics.h"
+#include "tlg_metalfx.h"
 #include "tlg_perf_stats.h"
 #include "../../src/actor_hook.h"
 
@@ -397,6 +398,41 @@ void DisplayModeRow() {
               nullptr, G::DisplayModeCount, "Windowed, borderless or experimental exclusive fullscreen.");
 }
 
+void NeuralSection() {
+    if (!TlgMetalFx::NeuralLive::Available()) {
+        ImGui::TextWrapped("DLSS 5 neural rendering is off: start the game with TLG_NEURAL=1 (bash ~/iss-nr-test/run.sh).");
+        return;
+    }
+    {
+        namespace L = TlgMetalFx::NeuralLive;
+        ImGui::SeparatorText("DLSS 5 neural rendering (experiment)");
+        if (BeginRows("##neural")) {
+            CheckRow("Neural rendering", L::enabled, "The DLSS 5 network on the render-size image before MetalFX.");
+            CheckRow("Photo mode (freeze frame)", L::freeze,
+                     "Freezes the picture: the network keeps working on this one frame, so every setting below "
+                     "can be compared on the same still. The game keeps running underneath (pause it first if you can).");
+            static const char* const models[] = {"Small (fast)", "HT (heavy)"};
+            ChoiceRow("Network", L::model, models, nullptr, 2, "HT is about twice as slow; first switch loads it (a few seconds).");
+            static const char* const modes[] = {"Exact (1 frame later)", "Async (no wait)", "In frame (slowest)"};
+            ChoiceRow("Timing", L::mode, modes, nullptr, 3,
+                      "Exact: each frame with its own result, shown one frame later. Async: the newest result is moved along "
+                      "the motion onto the current frame, the game never waits (faster, softer in fast motion).");
+            static const char* const styles[] = {"Standard", "Natural", "Cinematic", "Neutral"};
+            ChoiceRow("Style", L::style, styles, nullptr, 4, "The network's style profiles; Neutral: no tone or structure.");
+            FloatRow("Effect strength", L::intensity, 0.0f, 2.0f, "%.2f", "The network's own blend; 0 shows the game's image.");
+            FloatRow("Tone", L::tone, 0.0f, 2.0f, "%.2f", "Local tone and colour changes (network).");
+            FloatRow("Structure", L::structure, 0.0f, 2.0f, "%.2f", "Local structure changes (network).");
+            FloatRow("Detail boost", L::comp_detail, 0.0f, 8.0f, "%.2f", "Fine part of the network's change (MLX-DLSS photoreal recipe: 2).");
+            FloatRow("Colour boost", L::comp_colour, 0.0f, 4.0f, "%.2f", "Broad colour/tone part of the network's change.");
+            char text[96];
+            std::snprintf(text, sizeof(text), "%.1f ms network, on %.0f%% of frames, %.1f ms wait", L::network_ms.load(),
+                          L::network_rate.load() * 100.0f, L::wait_ms.load());
+            InfoRow("Cost", text);
+            ImGui::EndTable();
+        }
+    }
+}
+
 void ImageTab() {
     namespace G = TlgGraphics;
     auto& s = TlgSettings::Get();
@@ -429,6 +465,7 @@ void ImageTab() {
         ImGui::EndDisabled();
         ImGui::EndTable();
     }
+    NeuralSection();
     ImGui::SeparatorText("Draw distance and detail");
     if (BeginRows("##view")) {
         ImGui::BeginDisabled(!s.view_supported);
@@ -828,9 +865,9 @@ void Menu() {
     }
     footer_help = nullptr;
 #ifdef TLG_RENDERER_V2
-    constexpr int TabCount = 6;
+    constexpr int TabCount = 7;
 #else
-    constexpr int TabCount = 4;
+    constexpr int TabCount = 5;
 #endif
     const ImGuiIO& io = ImGui::GetIO();
     if (!io.WantTextInput) {
@@ -849,7 +886,7 @@ void Menu() {
 #ifdef TLG_RENDERER_V2
                                                    ,"Karma", "Native rendering"
 #endif
-                                                   };
+                                                   , "DLSS 5"};
         for (int tab = 0; tab < TabCount; ++tab) {
             const ImGuiTabItemFlags flags = requested_tab == tab ? ImGuiTabItemFlags_SetSelected : 0;
             if (!ImGui::BeginTabItem(tabs[tab], nullptr, flags)) {
@@ -868,6 +905,7 @@ void Menu() {
                 case 4: TlgKarmaMenu(); break;
                 case 5: NativeRenderingTab(); break;
 #endif
+                case TabCount - 1: NeuralSection(); break;
                 default: OverlayTab(); break;
                 }
             }
