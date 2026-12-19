@@ -27,6 +27,7 @@ This is a macOS fork of [iss_pc](https://github.com/HayatoG/iss_pc), the native 
    unzip it and move `ISS.app` to Applications.
 2. The app is not notarised, so clear the download flag once:
    `xattr -dr com.apple.quarantine /Applications/ISS.app`
+   (0.3.7 only: if it says "Permission denied" for two licence files, run it again with `sudo`.)
 3. Open it. Under **Game folder**, click **Choose…** and select your game folder. Pick the languages,
    then click **Play**.
 
@@ -74,6 +75,10 @@ git clone https://github.com/iamwavecut/MLX-DLSS && cd MLX-DLSS/python
 python3 -m venv .venv && .venv/bin/pip install -e .
 .venv/bin/mlxdlss-weights all /path/to/nvngx_dlssnr.dll "$HOME/Library/Application Support/ISS/dlss5"
 ```
+
+It has to be NVIDIA's original file (about 270 MB, the weights are inside it). Loader or "unlocker" DLLs
+from DLSS mods are small wrappers without the weights: the extractor then stops with
+`PE image has no RCDATA resource type`.
 
 The folder must then hold `NeuralRendering-Small.dlssmodel` (and `NeuralRendering.dlssmodel`, the larger
 network); the `.safetensors` files written next to them are not needed and can be deleted. In the launcher choose **Upscaler: MetalFX**, preferably **Render scale: 50%**, and turn on

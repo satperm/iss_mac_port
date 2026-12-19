@@ -160,14 +160,18 @@ done
 
 # The DLSS 5 library: MLX-DLSS (Apache-2.0, with its NOTICE) and the Swift packages it links.
 if [[ -f $contents/Frameworks/libTlgNR.dylib ]]; then
-    for file in LICENSE NOTICE; do cp "third_party/MLX-DLSS/$file" "$lic/LICENSE-MLX-DLSS-$file"; done
+    for file in LICENSE NOTICE; do install -m644 "third_party/MLX-DLSS/$file" "$lic/LICENSE-MLX-DLSS-$file"; done
     for src in out/tlgnr-src/.build/checkouts/*/; do
         name=$(basename "$src")
         for file in LICENSE LICENSE.txt LICENSE.md NOTICE; do
-            if [[ -f $src/$file ]]; then cp "$src/$file" "$lic/LICENSE-$name-$file"; fi
+            # install -m644: SwiftPM checkouts are read-only, and a read-only file in the bundle makes the
+            # README's `xattr -dr com.apple.quarantine` fail with "Permission denied" (0.3.7).
+            if [[ -f $src/$file ]]; then install -m644 "$src/$file" "$lic/LICENSE-$name-$file"; fi
         done
     done
 fi
+# Every file the player may need to clear the quarantine from stays writable by its owner.
+chmod -R u+w "$app"
 
 cat > "$contents/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
