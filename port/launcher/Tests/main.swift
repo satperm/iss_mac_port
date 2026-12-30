@@ -313,6 +313,16 @@ do {
     s.renderScale = .p75
     check(!s.upscalerOnlySmooths, "MetalFX at 75% upscales")
 }
+do { // #254: the upscaler's target follows the output resolution
+    var s = LaunchSettings()
+    check(!s.text.contains("TLG_ISS_OUTPUT"), "1080p leaves TLG_ISS_OUTPUT unset")
+    s.outputResolution = .p1440
+    check(s.text.contains("TLG_ISS_OUTPUT='2560x1440'") || s.text.contains("TLG_ISS_OUTPUT=2560x1440"), "1440p sets TLG_ISS_OUTPUT")
+    s.outputResolution = .p4K
+    check(s.text.contains("3840x2160"), "4K sets TLG_ISS_OUTPUT")
+    s.outputResolution = .original
+    check(!s.text.contains("TLG_ISS_OUTPUT"), "back to 1080p removes TLG_ISS_OUTPUT")
+}
 do { // a stopped build's log is not "building"; a live one is
     let fm = FileManager.default
     let cache = fm.temporaryDirectory.appendingPathComponent("native-status-\(UUID().uuidString)")
