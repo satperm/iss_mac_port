@@ -43,6 +43,14 @@ enum OutputResolution: String, CaseIterable, Identifiable {
         case .p4K: "4K"
         }
     }
+    /// The temporal upscaler's target (TLG_ISS_OUTPUT; its default is 1920x1080, #254).
+    var upscalerTarget: String? {
+        switch self {
+        case .original: nil
+        case .p1440: "2560x1440"
+        case .p4K: "3840x2160"
+        }
+    }
 }
 
 /// Temporal upscaler (TLG_ISS_UPSCALER, with the game-side jitter hooks TLG_ISS_TEMPORAL): replaces the
@@ -316,6 +324,7 @@ struct LaunchSettings: Equatable {
         set("TLG_FPS_LIMIT", fpsCap == .display ? nil : fpsCap.rawValue)
         set("TLG_RENDER_SCALE", renderScale == .full ? nil : renderScale.rawValue)
         set("TLG_NATIVE_OUTPUT", outputResolution == .original ? nil : outputResolution.rawValue)
+        set("TLG_ISS_OUTPUT", outputResolution.upscalerTarget)
         // 1440p and 4K need the display's full pixels, or the extra detail never reaches the screen.
         set("TLG_HIGH_DPI", retina || outputResolution != .original ? "1" : nil)
         set("TLG_ISS_UPSCALER", upscaler == .off ? nil : upscaler.rawValue)
